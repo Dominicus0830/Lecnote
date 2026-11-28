@@ -165,6 +165,13 @@ struct QuestionArg {
     concept: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct SaveDigest {
+    lecture_id: i64,
+    slide_no: i64,
+    /// 정리본 마크다운 (불릿 3~8개)
+    body: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct SaveNote {
     /// summary(개념 단위 요약 노트) 또는 map(Mermaid 개념도)
     kind: String,
@@ -391,6 +398,15 @@ impl Lecnote {
         }
         let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "title": a.title, "author": "claude", "questions": a.questions });
         match self.call(Method::POST, "/quizzes", Some(body)).await {
+            Ok(r) => ok(r.text().await.unwrap_or_default()),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "슬라이드 정리본 저장 (리더의 '정리' 보기, 다시 저장하면 바뀜). 교정본·슬라이드 텍스트를 근거로 한눈에 읽히게: 불릿 3~8개, 한 불릿 한 문장. 군말·반복·잡담은 빼고 정의·규칙·조건·예시·교수 강조('강조:'로 시작)·시험 언급을 남긴다. 코드·수식·숫자는 그대로, 필요하면 ```cpp 블록. 근거에 없는 내용은 쓰지 않고 확신이 없으면 [?…]. 슬라이드마다 한 번씩.")]
+    async fn save_digest(&self, Parameters(d): Parameters<SaveDigest>) -> R {
+        guard!(self.check(d.lecture_id).await);
+        match self.call(Method::POST, &format!("/lectures/{}/slides/{}/digest", d.lecture_id, d.slide_no), Some(json!({ "body": d.body }))).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }

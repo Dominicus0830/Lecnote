@@ -1,14 +1,17 @@
-// ④ 노트 리더: 왼쪽 슬라이드 목록, 가운데 슬라이드 + 교정본/원문/차이, 오른쪽 영상 + 요약. J/K, Space, D, / 단축키
+// ④ 노트 리더: 왼쪽 슬라이드 목록, 가운데 슬라이드 + 정리/교정본/원문/차이(정리본은 Claude가 만듦), 오른쪽 영상 + 요약. J/K, Space, D, / 단축키
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { errText, fileUrl, getJson, type ReaderData, type ReaderSlide, type Utterance } from '@/lib/api'
+import { errText, fileUrl, getJson, postJson, type Chat, type ReaderData, type ReaderSlide, type Utterance } from '@/lib/api'
 import { correctedTokens, diffStats, diffWords, rawTokens, type Tok } from '@/lib/diff'
+import { Md } from './Chat'
 import { hms } from '@/lib/format'
 
-type Mode = 'corrected' | 'raw' | 'diff'
+type Mode = 'digest' | 'corrected' | 'raw' | 'diff'
+const MODE_NAME: Record<Mode, string> = { digest: '정리', corrected: '교정본', raw: '원문', diff: '차이' }
+const DIGEST_PROMPT = '이 회차를 슬라이드마다 정리본으로 만들어 save_digest로 저장해줘.'
 const LOW_P = 0.5
 const UNDERLINE = 'underline decoration-lowconf decoration-dotted decoration-[1.5px] underline-offset-[3px]'
 
@@ -122,13 +125,16 @@ function Diff({ raw, corrected }: { raw: string; corrected: string }) {
 /** 슬라이드가 덮는 시각이면 true */
 const covers = (s: ReaderSlide, t: number) => t >= s.start_s && t < s.end_s
 
-type Props = { lecture: number; no: number | null; backLabel: string; onBack: () => void }
+type Props = { lecture: number; no: number | null; /** 정리본을 만들 대화의 과목 (없으면 못 만듦) */ subjectId: number | null; backLabel: string; onBack: () => void }
 
-export function Reader({ lecture, no, backLabel, onBack }: Props) {
+export function Reader({ lecture, no, subjectId, backLabel, onBack }: Props) {
   const [data, setData] = useState<ReaderData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cur, setCur] = useState(0)
-  const [mode, setMode] = useState<Mode>('corrected')
+  const [mode, setMode] = useState<Mode>('digest')
+  /** 정리본을 만드는 대화 id (끝날 때까지 5초마다 노트를 다시 읽음) */
+  const [digesting, setDigesting] = useState<number | null>(null)
+  const [digestError, setDigestError] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [t, setT] = useState(0)
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null)
@@ -146,8 +152,40 @@ export function Reader({ lecture, no, backLabel, onBack }: Props) {
   const shown = slides
     .map((s, i) => ({ s, i }))
     .filter(({ s }) => !q || (s.title + ' ' + (s.corrected?.text ?? s.raw)).toLowerCase().includes(q.toLowerCase()))
-  // 교정본이 없으면 원문만 (교정본/차이 버튼도 없음)
-  const m: Mode = slide?.corrected ? mode : 'raw'
+  // 정리본이 있으면 정리가 기본. 없는 보기는 고를 수 없다 (교정본이 없으면 원문만)
+  const modes: Mode[] = [...(slide?.digest ? (['digest'] as Mode[]) : []), ...(slide?.corrected ? (['corrected', 'raw', 'diff'] as Mode[]) : (['raw'] as Mode[]))]
+  const m: Mode = modes.includes(mode) ? mode : mode === 'digest' && slide?.corrected ? 'corrected' : modes[0]
+  const digested = slides.filter((s) => s.digest).length
+
+  // 정리본 만드는 중: 5초마다 노트를 다시 읽어 끝난 슬라이드부터 보여 주고, 대화가 끝나면 멈춘다
+  useEffect(() => {
+    if (digesting == null) return
+    const t = setInterval(() => {
+      load()
+      getJson<{ chat: Chat }>(`/chats/${digesting}`).then(
+        (r) => {
+          if (!r.chat.busy) {
+            setDigesting(null)
+            load()
+          }
+        },
+        (e) => {
+          setDigesting(null)
+          setDigestError(`정리 상태를 읽지 못했습니다. ${errText(e)}`)
+        },
+      )
+    }, 5000)
+    return () => clearInterval(t)
+  }, [digesting]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** 이 회차 범위 학습 대화를 만들어 Claude에게 정리본을 맡긴다 (대화 목록에서 진행을 볼 수 있다) */
+  const makeDigest = () => {
+    if (subjectId == null || digesting != null) return
+    setDigestError(null)
+    postJson<{ id: number }>('/chats', { subject_id: subjectId, lecture_id: lecture })
+      .then((c) => postJson(`/chats/${c.id}/messages`, { text: DIGEST_PROMPT }).then(() => setDigesting(c.id)))
+      .catch((e) => setDigestError(`정리를 시작하지 못했습니다. ${errText(e)}`))
+  }
   const paras = useMemo(
     () => (!slide ? [] : m === 'corrected' && slide.corrected ? correctedTokens(slide.utterances, slide.corrected.text) : [rawTokens(slide.utterances)]),
     [slide, m],
@@ -243,12 +281,29 @@ export function Reader({ lecture, no, backLabel, onBack }: Props) {
           )}
         </span>
         <h1 className="truncate text-lg font-semibold">{data.title}</h1>
-        {slides.length > 1 && (
-          <span className="ml-auto font-mono text-xs text-muted-foreground">
-            {cur + 1}/{slides.length}
-          </span>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+          {digesting != null ? (
+            <span aria-live="polite">
+              정리하는 중입니다. <span className="font-mono">{digested}</span>/<span className="font-mono">{slides.length}</span>장
+            </span>
+          ) : (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="outline" size="sm" disabled={subjectId == null || slides.length === 0} onClick={makeDigest}>
+                  {digested > 0 ? '정리본 다시 만들기' : '정리본 만들기'}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{subjectId == null ? '과목이 있는 회차만 정리할 수 있습니다' : 'Claude가 슬라이드마다 핵심을 불릿으로 정리합니다'}</TooltipContent>
+            </Tooltip>
+          )}
+          {slides.length > 1 && (
+            <span className="font-mono">
+              {cur + 1}/{slides.length}
+            </span>
+          )}
+        </div>
       </div>
+      {digestError && <p className="shrink-0 border-b px-4 py-2 text-xs text-destructive">{digestError}</p>}
 
       {slides.length === 0 ? (
         <p className="p-6 text-muted-foreground">인식된 말소리가 없습니다.</p>
@@ -325,14 +380,14 @@ export function Reader({ lecture, no, backLabel, onBack }: Props) {
                       </span>
                     </span>
                   )}
-                  {unsure > 0 && m !== 'diff' && (
+                  {unsure > 0 && m === 'corrected' && (
                     <span className="shrink-0 whitespace-nowrap">
                       미확정 <span className="font-mono">{unsure}</span>
                     </span>
                   )}
-                  {slide.corrected ? (
+                  {modes.length > 1 ? (
                     <div role="group" aria-label="보기" className="ml-auto flex h-7 shrink-0 rounded-md border p-0.5 whitespace-nowrap">
-                      {(['corrected', 'raw', 'diff'] as Mode[]).map((k) => {
+                      {modes.map((k) => {
                         const b = (
                           <button
                             key={k}
@@ -340,7 +395,7 @@ export function Reader({ lecture, no, backLabel, onBack }: Props) {
                             className={`h-full rounded-sm px-2 ${m === k ? 'bg-muted text-foreground' : 'hover:text-foreground'}`}
                             onClick={() => setMode(k)}
                           >
-                            {k === 'corrected' ? '교정본' : k === 'raw' ? '원문' : '차이'}
+                            {MODE_NAME[k]}
                           </button>
                         )
                         return k === 'diff' ? (
@@ -361,7 +416,9 @@ export function Reader({ lecture, no, backLabel, onBack }: Props) {
                 </div>
                 {slide.corrected?.title && <h2 className="text-lg font-semibold">{slide.corrected.title}</h2>}
                 <div className="break-keep">
-                  {m === 'diff' && slide.corrected ? (
+                  {m === 'digest' && slide.digest ? (
+                    <Md text={slide.digest} />
+                  ) : m === 'diff' && slide.corrected ? (
                     <Diff raw={slide.raw} corrected={slide.corrected.text} />
                   ) : paras.some((p) => p.length) ? (
                     <Note paras={paras} utts={slide.utterances} current={currentUtt} onSeek={seek} />

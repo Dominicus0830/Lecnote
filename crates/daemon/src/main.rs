@@ -88,6 +88,7 @@ async fn main() {
         .route("/lectures/{id}/slides", get(api::slides))
         .route("/lectures/{id}/slides/{no}/image", get(api::slide_image))
         .route("/lectures/{id}/slides/{no}/correction", post(api::save_correction))
+        .route("/lectures/{id}/slides/{no}/digest", post(api::save_digest))
         .route("/glossary/{subject}", get(api::get_glossary).post(api::add_glossary))
         .route("/classify", post(api::classify_files))
         .route("/chats", get(chat::list).post(chat::create))
@@ -109,6 +110,7 @@ async fn main() {
         .route("/questions/{id}/attempt", post(quiz::attempt))
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
+        .route("/subjects/{id}/limits", patch(api::set_limits))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 

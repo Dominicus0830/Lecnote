@@ -129,6 +129,7 @@ pub async fn reader(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Val
             v.push(SlideView { no: 1, start_s: 0.0, end_s: end, image: None, page: None, text: None, utterances, corrected: None });
         }
     }
+    let digests = s.digests(id).map_err(ise)?;
     drop(s);
     let slides: Vec<Value> = v
         .iter()
@@ -145,7 +146,7 @@ pub async fn reader(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Val
                 "no": sl.no, "start_s": sl.start_s, "end_s": sl.end_s, "title": title_of(sl),
                 "image": sl.image.is_some(),
                 "page": sl.page.as_ref().map(|(pdf, p)| json!({ "pdf": std::path::Path::new(pdf).file_name().map(|f| f.to_string_lossy()), "page": p })),
-                "raw": utter_text(sl, false), "corrected": sl.corrected, "utterances": utts,
+                "raw": utter_text(sl, false), "corrected": sl.corrected, "utterances": utts, "digest": digests.get(&sl.no),
             })
         })
         .collect();
@@ -307,6 +308,47 @@ pub async fn rename_subject(State(app): State<App>, Path(id): Path<i64>, Json(b)
         std::fs::rename(from, to).map_err(ise)?;
     }
     Ok(Json(json!({ "id": id, "name": name })))
+}
+
+#[derive(Deserialize)]
+pub struct DigestReq {
+    body: String,
+}
+
+/// 슬라이드 정리본 저장 (MCP save_digest). 있는 슬라이드만, 본문 4000자까지
+pub async fn save_digest(State(app): State<App>, Path((id, no)): Path<(i64, i64)>, Json(r): Json<DigestReq>) -> Res<Json<Value>> {
+    let body = r.body.trim();
+    if body.is_empty() || body.chars().count() > 4000 {
+        return Err((StatusCode::BAD_REQUEST, "정리본이 비었거나 4000자를 넘습니다.".into()));
+    }
+    let s = app.store.lock().unwrap();
+    s.lecture_media(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "회차가 없습니다.".into()))?;
+    let slides = s.slides(id, 1, i64::MAX / 2).map_err(ise)?.len() as i64;
+    // 슬라이드 없는 회차는 전사 전체가 1번 한 구간 (reader와 같게)
+    if no < 1 || no > slides.max(1) {
+        return Err((StatusCode::BAD_REQUEST, format!("슬라이드 번호는 1~{}입니다.", slides.max(1))));
+    }
+    s.set_digest(id, no, body).map_err(ise)?;
+    Ok(Json(json!({ "ok": true, "slide": no })))
+}
+
+#[derive(Deserialize)]
+pub struct Limits {
+    new_per_day: Option<i64>,
+    reviews_per_day: Option<i64>,
+}
+
+/// 하루 새 카드·복습 한도 (null = 제한 없음)
+pub async fn set_limits(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<Limits>) -> Res<Json<Value>> {
+    for n in [b.new_per_day, b.reviews_per_day].into_iter().flatten() {
+        if !(0..=9999).contains(&n) {
+            return Err((StatusCode::BAD_REQUEST, "한도는 0~9999장입니다.".into()));
+        }
+    }
+    let s = app.store.lock().unwrap();
+    s.subject_name(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "과목이 없습니다.".into()))?;
+    s.set_limits(id, b.new_per_day, b.reviews_per_day).map_err(ise)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// 과목만 지운다. 회차는 "과목 없음"으로, 용어집 파일은 남긴다 (같은 이름으로 다시 만들면 이어 쓴다).

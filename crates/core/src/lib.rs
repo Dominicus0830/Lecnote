@@ -59,7 +59,7 @@ impl Cache {
 const SCHEMA: &str = "
 -- 과목: 사용자가 직접 만든다. 이름은 용어집 파일 이름과 MCP 범위(subject:<이름>)로도 쓰인다.
 CREATE TABLE IF NOT EXISTS subjects (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, new_per_day INTEGER, reviews_per_day INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 CREATE TABLE IF NOT EXISTS lectures (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, media_path TEXT NOT NULL, media_hash TEXT NOT NULL UNIQUE,
@@ -110,6 +110,10 @@ CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY, quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
   kind TEXT NOT NULL, level TEXT, stem TEXT NOT NULL, choices TEXT, answer TEXT NOT NULL, explanation TEXT NOT NULL,
   lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER, concept TEXT);
+-- 슬라이드 정리본: 교정본(말 그대로)을 Claude가 핵심 불릿으로 다시 쓴 것. 리더의 기본 보기. 다시 만들면 덮어쓴다
+CREATE TABLE IF NOT EXISTS slide_digests (
+  lecture_id INTEGER NOT NULL REFERENCES lectures(id) ON DELETE CASCADE, slide_no INTEGER NOT NULL,
+  body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (lecture_id, slide_no));
 -- 학습 노트: kind summary(개념 단위 요약) | map(Mermaid 개념도). 본문은 마크다운. Claude가 만들고 앱은 읽기·삭제만
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
@@ -206,9 +210,12 @@ pub struct SubjectInfo {
     pub name: String,
     pub lectures: i64,
     pub cards: i64,
-    /// 오늘(로컬 자정 전까지) 복습할 카드 수
+    /// 오늘(로컬 자정 전까지) 복습할 카드 수 (하루 한도 적용)
     pub due: i64,
     pub created_at: String,
+    /// 하루 새 카드 / 하루 복습 한도. None = 제한 없음
+    pub new_per_day: Option<i64>,
+    pub reviews_per_day: Option<i64>,
 }
 
 pub struct NewCard {
@@ -483,7 +490,7 @@ impl Store {
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
             [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
-             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT")]
+             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT"), ("subjects", "new_per_day", "INTEGER"), ("subjects", "reviews_per_day", "INTEGER")]
         {
             let has: bool = conn.query_row(
                 &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -516,15 +523,34 @@ impl Store {
     pub fn list_subjects(&self) -> rusqlite::Result<Vec<SubjectInfo>> {
         let mut st = self.conn.prepare(
             "SELECT s.id, s.name, (SELECT COUNT(*) FROM lectures l WHERE l.subject_id = s.id), s.created_at,
-               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id),
-               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id AND c.due < ?1)
+               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id), s.new_per_day, s.reviews_per_day
              FROM subjects s ORDER BY s.id",
         )?;
-        let until = day_end(&self.conn)?;
-        st.query_map([until], |r| {
-            Ok(SubjectInfo { id: r.get(0)?, name: r.get(1)?, lectures: r.get(2)?, created_at: r.get(3)?, cards: r.get(4)?, due: r.get(5)? })
-        })?
-            .collect()
+        let mut list: Vec<SubjectInfo> = st
+            .query_map([], |r| {
+                Ok(SubjectInfo {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    lectures: r.get(2)?,
+                    created_at: r.get(3)?,
+                    cards: r.get(4)?,
+                    due: 0,
+                    new_per_day: r.get(5)?,
+                    reviews_per_day: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for s in &mut list {
+            s.due = self.cards(s.id, true)?.len() as i64;
+        }
+        Ok(list)
+    }
+
+    /// 하루 새 카드·복습 한도 (None = 제한 없음)
+    pub fn set_limits(&self, subject: i64, new_per_day: Option<i64>, reviews_per_day: Option<i64>) -> rusqlite::Result<()> {
+        self.conn
+            .execute("UPDATE subjects SET new_per_day = ?2, reviews_per_day = ?3 WHERE id = ?1", params![subject, new_per_day, reviews_per_day])
+            .map(|_| ())
     }
 
     pub fn add_chat(&self, subject: i64, lecture: Option<i64>, title: &str, claude_sid: &str) -> rusqlite::Result<i64> {
@@ -615,14 +641,50 @@ impl Store {
         Ok(ids)
     }
 
-    /// 과목의 카드. `due_only`면 오늘 복습할 카드만 (복습 시각 순), 아니면 만든 순서
+    /// 과목의 카드. `due_only`면 오늘 복습할 카드만 (복습 시각 순, 하루 한도 적용), 아니면 만든 순서
     pub fn cards(&self, subject: i64, due_only: bool) -> rusqlite::Result<Vec<Card>> {
         let until = if due_only { day_end(&self.conn)? } else { i64::MAX };
         let order = if due_only { "c.due, c.id" } else { "c.id" };
-        self.conn
+        let all: Vec<Card> = self
+            .conn
             .prepare(&format!("{CARD_COLS} WHERE c.subject_id = ?1 AND c.due < ?2 ORDER BY {order}"))?
             .query_map(params![subject, until], card_row)?
-            .collect()
+            .collect::<rusqlite::Result<_>>()?;
+        if !due_only {
+            return Ok(all);
+        }
+        let (new_limit, review_limit): (Option<i64>, Option<i64>) =
+            self.conn.query_row("SELECT new_per_day, reviews_per_day FROM subjects WHERE id = ?1", [subject], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+        if new_limit.is_none() && review_limit.is_none() {
+            return Ok(all);
+        }
+        // 오늘 이미 쓴 몫: 오늘 처음 본 카드 수 / 오늘 복습한(전부터 있던) 카드 수
+        let today = until - 86_400;
+        let (new_done, review_done): (i64, i64) = self.conn.query_row(
+            "SELECT COALESCE(SUM(first >= ?2), 0), COALESCE(SUM(first < ?2 AND last >= ?2), 0)
+             FROM (SELECT MIN(r.at) AS first, MAX(r.at) AS last FROM reviews r JOIN cards c ON c.id = r.card_id
+                   WHERE c.subject_id = ?1 GROUP BY r.card_id)",
+            params![subject, today],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut new_left = new_limit.map_or(i64::MAX, |n| n - new_done);
+        let mut review_left = review_limit.map_or(i64::MAX, |n| n - review_done);
+        Ok(all
+            .into_iter()
+            .filter(|c| {
+                // 오늘 이미 본 카드("다시" 뒤 10분 등)는 한도와 상관없이 끝까지
+                if c.last_review.is_some_and(|t| t >= today) {
+                    return true;
+                }
+                let left = if c.reps == 0 { &mut new_left } else { &mut review_left };
+                if *left > 0 {
+                    *left -= 1;
+                    true
+                } else {
+                    false
+                }
+            })
+            .collect())
     }
 
     pub fn card(&self, id: i64) -> rusqlite::Result<Option<Card>> {
@@ -824,7 +886,28 @@ impl Store {
         // 표본이 적으면 덜 확신: (틀림+1)/(전체+2)로 정렬 (1개 틀린 개념이 10개 중 8개 틀린 개념보다 앞서지 않게)
         let score = |s: &ConceptStat| (s.wrong_questions + s.again_cards + 1) as f64 / (s.questions + s.cards + 2) as f64;
         concepts.sort_by(|a, b| score(b).total_cmp(&score(a)).then_with(|| a.name.cmp(&b.name)));
+        // 오늘 칸은 하루 한도를 적용한 수 (복습 화면에 실제로 나오는 수와 같게)
+        upcoming_7d[0] = self.cards(subject, true)?.len() as i64;
         Ok(Progress { cards, due: upcoming_7d[0], upcoming_7d, questions, attempted, correct, lectures, concepts })
+    }
+
+    /// 슬라이드 정리본 저장 (있으면 바꾼다)
+    pub fn set_digest(&self, lecture: i64, slide_no: i64, body: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO slide_digests (lecture_id, slide_no, body, created_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (lecture_id, slide_no) DO UPDATE SET body = excluded.body, created_at = excluded.created_at",
+                params![lecture, slide_no, body.trim(), unix_now()],
+            )
+            .map(|_| ())
+    }
+
+    /// 회차의 정리본: 슬라이드 번호 → 본문
+    pub fn digests(&self, lecture: i64) -> rusqlite::Result<std::collections::HashMap<i64, String>> {
+        self.conn
+            .prepare("SELECT slide_no, body FROM slide_digests WHERE lecture_id = ?1")?
+            .query_map([lecture], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
     }
 
     pub fn add_note(&self, subject: i64, lecture: Option<i64>, kind: &str, title: &str, body: &str, author: &str) -> rusqlite::Result<i64> {
@@ -1355,6 +1438,42 @@ mod tests {
         assert_eq!(p.concepts[2].wrong_questions, 0);
         assert_eq!(s.wrong_questions(subj, Some("while 조건")).unwrap().len(), 1, "개념으로 좁힌 틀린 문항");
         assert!(s.wrong_questions(subj, Some("포인터")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn daily_limits_cap_new_and_review_cards() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let card = |f: &str| NewCard { kind: "qa".into(), front: f.into(), back: "a".into(), lecture_id: None, slide_no: None, concept: None };
+        let ids = s.add_cards(subj, "user", &(0..6).map(|i| card(&format!("q{i}"))).collect::<Vec<_>>()).unwrap();
+        // 사흘 전 두 장 학습 → 오늘 복습 대상(알맞음 3일)
+        let past = unix_now() - 3 * 86_400 - 60;
+        s.review_card(ids[0], 3, past).unwrap();
+        s.review_card(ids[1], 3, past).unwrap();
+        assert_eq!(s.cards(subj, true).unwrap().len(), 6, "한도 없으면 전부");
+        s.set_limits(subj, Some(2), Some(1)).unwrap();
+        let due = s.cards(subj, true).unwrap();
+        assert_eq!((due.iter().filter(|c| c.reps == 0).count(), due.iter().filter(|c| c.reps > 0).count()), (2, 1));
+        assert_eq!(s.list_subjects().unwrap()[0].due, 3, "과목 목록 수도 한도 적용");
+        // 새 카드 하나를 오늘 보고 "다시" → 한도와 상관없이 남고, 새 카드 몫은 하나 줄어든다
+        let new_one = due.iter().find(|c| c.reps == 0).unwrap().id;
+        s.review_card(new_one, 1, unix_now()).unwrap();
+        let due = s.cards(subj, true).unwrap();
+        assert!(due.iter().any(|c| c.id == new_one));
+        assert_eq!(due.iter().filter(|c| c.reps == 0).count(), 1);
+        s.set_limits(subj, None, None).unwrap();
+        assert_eq!(s.list_subjects().unwrap()[0].new_per_day, None);
+    }
+
+    #[test]
+    fn digests_upsert_per_slide() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let lec = s.upsert_lecture("5주차", "a", "h", "video").unwrap();
+        s.set_digest(lec, 1, "- 첫 정리").unwrap();
+        s.set_digest(lec, 1, " - 다시 정리 ").unwrap();
+        s.set_digest(lec, 2, "- 둘째").unwrap();
+        let d = s.digests(lec).unwrap();
+        assert_eq!((d.len(), d[&1].as_str()), (2, "- 다시 정리"), "같은 슬라이드는 덮어쓴다");
     }
 
     #[test]

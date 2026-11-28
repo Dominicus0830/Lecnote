@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -127,7 +128,70 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
   )
 }
 
-export function Cards({ subjectId, onReview, onChanged }: { subjectId: number; onReview: () => void; onChanged: () => void }) {
+/** 하루 새 카드·복습 한도. 비우면 제한 없음, 칸을 벗어나거나 Enter면 저장 */
+function DailyLimits({ subjectId, limits, onChanged }: { subjectId: number; limits: [number | null, number | null]; onChanged: () => void }) {
+  const [vals, setVals] = useState(limits.map((v) => (v == null ? '' : String(v))))
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => setVals(limits.map((v) => (v == null ? '' : String(v)))), [limits[0], limits[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const save = () => {
+    const nums = vals.map((v) => (v.trim() === '' ? null : Number(v)))
+    if (nums.some((n) => n != null && (!Number.isInteger(n) || n < 0 || n > 9999))) return setError('0~9999 사이 정수를 적거나 비워 두세요.')
+    if (nums[0] === limits[0] && nums[1] === limits[1]) return
+    patchJson(`/subjects/${subjectId}/limits`, { new_per_day: nums[0], reviews_per_day: nums[1] }).then(
+      () => {
+        setError(null)
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2000)
+        onChanged()
+      },
+      (e) => setError(`한도를 저장하지 못했습니다. ${errText(e)}`),
+    )
+  }
+  const field = (i: 0 | 1, label: string) => (
+    <label className="flex items-center gap-2">
+      <span>{label}</span>
+      <Input
+        inputMode="numeric"
+        className="h-7 w-24 text-right font-mono"
+        placeholder="제한 없음"
+        aria-label={`${label} (비우면 제한 없음)`}
+        value={vals[i]}
+        onChange={(e) => setVals(i === 0 ? [e.target.value, vals[1]] : [vals[0], e.target.value])}
+        onBlur={save}
+        onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && save()}
+      />
+      <span>장</span>
+    </label>
+  )
+  return (
+    <section className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+        <h2>하루 학습량</h2>
+        {field(0, '새 카드')}
+        {field(1, '복습')}
+        {saved && <span>저장했습니다.</span>}
+      </div>
+      <p className="text-xs text-muted-foreground">비우면 제한 없음. 오늘 이미 본 카드("다시")는 한도와 상관없이 끝까지 나옵니다.</p>
+      {error && <p className="text-xs text-destructive">{error}</p>}
+    </section>
+  )
+}
+
+export function Cards({
+  subjectId,
+  limits,
+  due,
+  onReview,
+  onChanged,
+}: {
+  subjectId: number
+  limits: [number | null, number | null]
+  /** 오늘 복습할 카드 (서버가 하루 한도를 적용한 수) */
+  due: number
+  onReview: () => void
+  onChanged: () => void
+}) {
   const [cards, setCards] = useState<Card[] | null>(null)
   /** 목록 자리 오류 (불러오기·삭제 실패). 문장은 동작별로 앞에 붙인다 */
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -203,9 +267,9 @@ export function Cards({ subjectId, onReview, onChanged }: { subjectId: number; o
   }
 
   const today = new Date()
-  const due = cards?.filter((c) => dueLabel(c.due, today) === '오늘').length ?? 0
   return (
     <div className="flex flex-col gap-6">
+      <DailyLimits subjectId={subjectId} limits={limits} onChanged={onChanged} />
       <section className="flex max-w-xl flex-col gap-2">
         <h2 className="text-xs text-muted-foreground">카드 추가</h2>
         <CardForm value={draft} onChange={setDraft} onSubmit={add} frontRef={front} />

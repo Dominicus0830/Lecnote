@@ -206,3 +206,9 @@
 - CSP(배포): script-src 'self'(Tauri가 자기 스크립트 해시를 붙임), style-src 'unsafe-inline'(Mermaid SVG <style>, React style 속성), img/media는 lecnote.localhost, connect는 ipc. object/frame none.
 - devCsp를 따로 둔 이유: csp만 쓰면 개발에도 주입되어 Vite HMR(ws)·인라인 스크립트가 막힘.
 - window.open(새 창)은 막지 않음: 앱 코드에 없고 마크다운 링크·도식 링크는 이미 글자로 바꾸거나 지움.
+
+## M14 하루 학습량·정리본 (2026-11-29)
+- 하루 한도는 Anki처럼 새 카드 / 복습 두 가지. 오늘 이미 본 카드(last_review >= 오늘 0시)는 한도에서 빼고 끝까지 보여 줌 — "다시" 카드가 한도 때문에 사라지면 학습 단계가 끊김.
+  오늘 쓴 몫 = 카드별 첫 복습이 오늘이면 새 카드, 그 전부터 있던 카드가 오늘 복습됐으면 복습. 계산은 Store::cards(due_only) 한 곳에서 → 과목 목록·진도·복습 화면이 같은 수.
+- 정리본: 교정본은 말 그대로라 한눈에 안 들어온다는 피드백. 저장 위치를 corrections.notes(교정 메모)와 섞지 않고 slide_digests로 분리, 다시 만들면 덮어씀.
+  만드는 방법은 기존 학습 대화 재사용(회차 범위 대화 + 고정 문장) → 새 실행 경로를 만들지 않고, 대화 목록에서 진행·결과를 볼 수 있음.

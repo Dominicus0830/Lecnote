@@ -39,7 +39,18 @@ export type Lecture = {
   no: number | null
 }
 
-export type Subject = { id: number; name: string; lectures: number; created_at: string; cards: number; due: number }
+export type Subject = {
+  id: number
+  name: string
+  lectures: number
+  created_at: string
+  cards: number
+  /** 오늘 복습할 카드 (하루 한도 적용) */
+  due: number
+  /** 하루 새 카드 / 하루 복습 한도. null = 제한 없음 */
+  new_per_day: number | null
+  reviews_per_day: number | null
+}
 /** 시각은 유닉스 초. preview = 다시/어려움/알맞음/쉬움 다음 간격(초), 복습 목록에만 */
 export type Card = {
   id: number
@@ -86,6 +97,8 @@ export type ReaderSlide = {
   page: { pdf: string; page: number } | null
   raw: string
   corrected: Corrected | null
+  /** Claude가 만든 정리본 (마크다운 불릿). 없으면 null */
+  digest: string | null
   utterances: Utterance[]
 }
 export type ReaderData = { id: number; title: string; kind: 'video' | 'audio'; has_media: boolean; slides: ReaderSlide[] }

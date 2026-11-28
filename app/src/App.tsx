@@ -164,7 +164,7 @@ export default function App() {
               }}
             />
           ) : job?.read ? (
-            <Reader key={job.lecture.id} lecture={job.lecture.id} no={job.lecture.no} backLabel={subject?.name ?? '과목 없음'} onBack={() => setJob(null)} />
+            <Reader key={job.lecture.id} lecture={job.lecture.id} no={job.lecture.no} subjectId={job.lecture.subject_id} backLabel={subject?.name ?? '과목 없음'} onBack={() => setJob(null)} />
           ) : job ? (
             <Processing
               key={job.job}

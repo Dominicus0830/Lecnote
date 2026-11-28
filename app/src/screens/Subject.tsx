@@ -263,7 +263,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
 
       {subject && tab === 'cards' && (
         <div role="tabpanel" id="panel-cards" aria-labelledby="tab-cards">
-          <Cards subjectId={subject.id} onReview={onReview} onChanged={onChanged} />
+          <Cards subjectId={subject.id} limits={[subject.new_per_day, subject.reviews_per_day]} due={subject.due} onReview={onReview} onChanged={onChanged} />
         </div>
       )}
 
