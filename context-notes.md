@@ -65,6 +65,18 @@
   - 함정: 두 연결이 동시에 처음 열면 WAL 전환/CREATE TABLE이 busy_timeout을 무시하고 즉시 BUSY (교착 회피). → 초기화만 재시도.
   - 작업 스레드는 std 스레드 + mpsc, HTTP는 tokio. 무거운 일은 tokio에 안 올린다.
   - SSE: broadcast 채널 하나에 모든 job, 구독 시 해당 job만 필터 + 현재 상태 1건 먼저.
+- M6 (2026-11-28):
+  - rmcp 3.12: #[tool_router]/#[prompt_router] + ServerHandler에 #[tool_handler]·#[prompt_handler] 함께, get_info에서 tools+prompts 켬.
+  - MCP 프롬프트 인자는 규격상 문자열 → i64로 받으면 "invalid type: string" 실패. 문자열로 받는다.
+  - MCP 클라이언트는 Option None을 null로 보낸다 → 서버 입력은 Option으로 관대하게.
+  - get_slides "원문"과 교정 기준 텍스트를 같은 words_json에서 만들어 글자 단위로 일치 (at 위치, from 찾기 안정).
+  - daemon 자동 실행: 같은 폴더 exe, DETACHED_PROCESS, stdin/out/err null (stdout은 MCP 프로토콜).
+  - Claude 교정 실측: 7장, 21턴, 79s, 출력 10.3k 토큰, CER 8.33→5.79%. 반복 환각은 Claude가 지우지 않고 [?]로 표시 → 13.2 로컬 반복 감지가 필요.
+  - 테스트 함정: BOM 없는 UTF-8 .ps1을 PowerShell 5.1이 CP949로 읽어 한글 리터럴이 깨짐. 스크립트에 한글이 있으면 인라인 명령이나 BOM.
+- 사용자 결정 (2026-11-28):
+  - Claude Desktop 연결은 하지 않는다. Claude는 앱 채팅의 `claude -p`로만 쓴다. 설정 화면의 Desktop 스니펫(4.3)은 뺀다.
+  - 디자인 참고 링크와 refs/ai-ti 스크린샷은 참고용일 뿐. lecnote 작업(읽기, 교정 확인, 슬라이드/영상/원문 오가기)에 맞춘 고유 디자인이 목표.
+    리서치 결과: docs/design-research.md
 - Canvas 연동 아이디어와 learningx-downloader 검토: docs/canvas-integration.md
 - Q0 No-go. 스파이크 코드에 창 절단 무한 루프 버그가 있었음 (look == win일 때 start에 머묾). 1시간 낭비. 수정 + 테스트 추가.
   외부 프로세스 벤치는 항상 타임아웃을 건다.

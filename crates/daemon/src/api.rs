@@ -1,0 +1,218 @@
+// MCP 서버와 UI가 쓰는 조회/교정/용어집 HTTP 핸들러. 응답은 토큰을 아끼는 압축 텍스트 위주 (PROMPT 13.4)
+
+use crate::App;
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::Response,
+};
+use lecnote_core::{LectureInfo, SlideView, correct, home};
+use lecnote_stt::{Segment, Word};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+type Res<T> = Result<T, (StatusCode, String)>;
+fn ise(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// get_slides 한 번에 최대 장수 (PROMPT 4.1)
+const MAX_SLIDES: i64 = 5;
+/// 저신뢰 기준 (PROMPT 3.4, 설정화는 나중에)
+const LOW_P: f32 = 0.5;
+
+fn mmss(s: f64) -> String {
+    format!("{:02}:{:02}", s as i64 / 60, s as i64 % 60)
+}
+
+/// 슬라이드 발화를 단어로 이어 붙인 텍스트. `marked`면 저신뢰 단어를 ⟦단어|p⟧로.
+/// 교정은 marked=false 텍스트 위에 적용되므로 둘은 표시만 다르고 글자는 같다.
+fn utter_text(v: &SlideView, marked: bool) -> String {
+    v.utterances
+        .iter()
+        .map(|(raw, wj)| {
+            let words: Vec<Word> = serde_json::from_str(wj).unwrap_or_default();
+            if words.is_empty() {
+                return raw.clone();
+            }
+            let seg = Segment { start_ms: 0, end_ms: 0, text: String::new(), words };
+            if marked { seg.marked(LOW_P) } else { seg.marked(-1.0) }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 슬라이드 제목 1줄: 교정 때 Claude가 준 제목 > PDF 텍스트에서 단어 2개 이상인 첫 줄
+fn title_of(v: &SlideView) -> String {
+    if let Some((_, Some(t), _)) = &v.corrected {
+        return t.clone();
+    }
+    v.text
+        .as_deref()
+        .and_then(|t| t.lines().map(str::trim).find(|l| l.split_whitespace().count() >= 2 && !l.contains("UNIVERSITY")))
+        .unwrap_or("")
+        .chars()
+        .take(60)
+        .collect()
+}
+
+pub async fn lectures(State(app): State<App>) -> Res<Json<Vec<LectureInfo>>> {
+    app.store.lock().unwrap().list_lectures().map(Json).map_err(ise)
+}
+
+pub async fn outline(State(app): State<App>, Path(id): Path<i64>) -> Res<String> {
+    let v = app.store.lock().unwrap().slides(id, 1, i64::MAX / 2).map_err(ise)?;
+    if v.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "슬라이드 없음 (처리 전이거나 음성 전용 강의: 구간 모드는 M13)".into()));
+    }
+    let mut out = format!("unit=slide has_image=yes 총 {}장 교정 {}장\n", v.len(), v.iter().filter(|s| s.corrected.is_some()).count());
+    for s in &v {
+        out += &format!(
+            "#{} [{}-{}] {}{}\n",
+            s.no,
+            mmss(s.start_s),
+            mmss(s.end_s),
+            if s.corrected.is_some() { "✓ " } else { "" },
+            title_of(s)
+        );
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+pub struct Range {
+    from: i64,
+    to: Option<i64>,
+}
+
+pub async fn slides(State(app): State<App>, Path(id): Path<i64>, Query(r): Query<Range>) -> Res<String> {
+    let to = r.to.unwrap_or(r.from).min(r.from + MAX_SLIDES - 1);
+    let v = app.store.lock().unwrap().slides(id, r.from, to).map_err(ise)?;
+    if v.is_empty() {
+        return Err((StatusCode::NOT_FOUND, format!("슬라이드 #{}-#{} 없음", r.from, to)));
+    }
+    let mut out = String::new();
+    for s in &v {
+        // 13.3: 처음 3개 강의는 전부 full. skip/light는 M14 평가 후에 켠다.
+        out += &format!("#{} [{}-{}] review=full", s.no, mmss(s.start_s), mmss(s.end_s));
+        if let Some((pdf, p)) = &s.page {
+            out += &format!(" pdf={pdf} p.{p}");
+        }
+        out += "\n";
+        if let Some(t) = &s.text {
+            let flat = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            out += &format!("슬라이드: {}\n", flat.chars().take(1500).collect::<String>());
+        }
+        out += &format!("원문: {}\n", utter_text(s, true));
+        if let Some((c, _, ver)) = &s.corrected {
+            out += &format!("교정본(v{ver}, edits는 이 글 기준): {c}\n");
+        }
+        out += "\n";
+    }
+    if v.len() as i64 == MAX_SLIDES && r.to.is_some_and(|t| t > to) {
+        out += &format!("(한 번에 최대 {MAX_SLIDES}장. 다음은 from={})\n", to + 1);
+    }
+    Ok(out)
+}
+
+pub async fn slide_image(State(app): State<App>, Path((id, no)): Path<(i64, i64)>) -> Res<Response> {
+    let v = app.store.lock().unwrap().slides(id, no, no).map_err(ise)?;
+    let path = v.first().and_then(|s| s.image.clone()).ok_or((StatusCode::NOT_FOUND, "이미지 없음".into()))?;
+    let bytes = tokio::fs::read(&path).await.map_err(ise)?;
+    Ok(Response::builder().header(header::CONTENT_TYPE, "image/webp").body(Body::from(bytes)).unwrap())
+}
+
+#[derive(Deserialize)]
+pub struct CorrectionReq {
+    edits: Vec<correct::Edit>,
+    summary: Option<String>,
+    title: Option<String>,
+    notes: Option<String>,
+    #[serde(default = "claude")]
+    author: String,
+}
+fn claude() -> String {
+    "claude".into()
+}
+
+/// 바뀐 부분(edits)만 받아 서버에서 적용 → 새 버전 저장. 원문은 그대로.
+pub async fn save_correction(State(app): State<App>, Path((id, no)): Path<(i64, i64)>, Json(req): Json<CorrectionReq>) -> Res<Json<Value>> {
+    let s = app.store.lock().unwrap();
+    let v = s.slides(id, no, no).map_err(ise)?;
+    let slide = v.first().ok_or((StatusCode::NOT_FOUND, format!("슬라이드 #{no} 없음")))?;
+    let base = slide.corrected.as_ref().map_or_else(|| utter_text(slide, false), |c| c.0.clone());
+    let r = correct::apply_edits(&base, &req.edits);
+    let changed = r.applied > 0 || req.title.is_some() || req.summary.is_some() || req.notes.is_some();
+    let version = if changed {
+        Some(
+            s.add_correction(
+                id,
+                no,
+                &req.author,
+                &r.text,
+                &serde_json::to_string(&req.edits).map_err(ise)?,
+                req.summary.as_deref(),
+                req.title.as_deref(),
+                req.notes.as_deref(),
+            )
+            .map_err(ise)?,
+        )
+    } else {
+        None
+    };
+    Ok(Json(json!({ "version": version, "applied": r.applied, "failed": r.failed, "numeric_changes": r.numeric_changes })))
+}
+
+/// 과목 이름이 파일 경로가 되므로 경로 문자를 막는다.
+fn glossary_path(subject: &str) -> Res<std::path::PathBuf> {
+    if subject.is_empty() || subject.contains(['/', '\\', ':']) || subject.contains("..") {
+        return Err((StatusCode::BAD_REQUEST, "과목 이름에 경로 문자 불가".into()));
+    }
+    Ok(home().join("glossary").join(format!("{subject}.txt")))
+}
+
+pub async fn get_glossary(Path(subject): Path<String>) -> Res<String> {
+    let p = glossary_path(&subject)?;
+    Ok(std::fs::read_to_string(p).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+pub struct Terms {
+    terms: Vec<String>,
+}
+
+/// Claude가 찾은 용어 추가. `용어  # claude`로 표시해서 UI가 구분한다 (PROMPT 5.2 ⑤).
+pub async fn add_glossary(Path(subject): Path<String>, Json(t): Json<Terms>) -> Res<Json<Value>> {
+    let p = glossary_path(&subject)?;
+    let cur = std::fs::read_to_string(&p).unwrap_or_default();
+    let new = new_terms(&cur, &t.terms);
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(ise)?;
+    let mut text = cur.clone();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for n in &new {
+        text += &format!("{n}  # claude\n");
+    }
+    std::fs::write(&p, text).map_err(ise)?;
+    Ok(Json(json!({ "added": new.len(), "skipped": t.terms.len() - new.len() })))
+}
+
+/// 파일에 없는 용어만, 요청 안의 중복도 한 번만. `insert`가 false면 이미 본 용어.
+fn new_terms<'a>(cur: &'a str, terms: &'a [String]) -> Vec<&'a str> {
+    let mut have: std::collections::HashSet<&str> = cur.lines().map(|l| l.split(" #").next().unwrap_or("").trim()).collect();
+    terms.iter().map(|s| s.trim()).filter(|s| !s.is_empty() && !s.starts_with('#') && have.insert(s)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_terms_dedupes_file_and_request() {
+        let req: Vec<String> = ["cin", "dividend", "dividend", " ", "#x", "cout"].map(String::from).to_vec();
+        assert_eq!(new_terms("cin  # claude\n", &req), vec!["dividend", "cout"]);
+    }
+}

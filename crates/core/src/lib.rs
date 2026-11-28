@@ -1,5 +1,7 @@
 // lecnote 데이터 폴더, SQLite 스토어, 단계별 결과 캐시(blake3 키)
 
+pub mod correct;
+
 use rusqlite::{Connection, OptionalExtension, params};
 pub use rusqlite::Error as DbError;
 use serde::{Serialize, de::DeserializeOwned};
@@ -56,7 +58,7 @@ impl Cache {
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS lectures (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, media_path TEXT NOT NULL, media_hash TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  kind TEXT NOT NULL, status TEXT NOT NULL, subject TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL REFERENCES lectures(id), status TEXT NOT NULL,
   error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
@@ -66,7 +68,12 @@ CREATE TABLE IF NOT EXISTS segments (
   PRIMARY KEY (lecture_id, idx));
 CREATE TABLE IF NOT EXISTS slides (
   lecture_id INTEGER NOT NULL REFERENCES lectures(id), idx INTEGER NOT NULL, start_s REAL NOT NULL, end_s REAL NOT NULL,
-  image TEXT, pdf TEXT, page INTEGER, score REAL, PRIMARY KEY (lecture_id, idx));
+  image TEXT, pdf TEXT, page INTEGER, score REAL, text TEXT, PRIMARY KEY (lecture_id, idx));
+-- 교정본은 원문을 덮어쓰지 않고 버전으로 쌓는다 (PROMPT 3.4, 7장)
+CREATE TABLE IF NOT EXISTS corrections (
+  lecture_id INTEGER NOT NULL REFERENCES lectures(id), slide_idx INTEGER NOT NULL, version INTEGER NOT NULL,
+  author TEXT NOT NULL, text TEXT NOT NULL, edits_json TEXT NOT NULL, summary TEXT, title TEXT, notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (lecture_id, slide_idx, version));
 ";
 
 pub struct Store {
@@ -101,6 +108,34 @@ pub struct SlideRow {
     pub pdf: Option<String>,
     pub page: Option<i64>,
     pub score: Option<f64>,
+    /// 매칭된 PDF 쪽 텍스트 (교정 근거)
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LectureInfo {
+    pub id: i64,
+    pub title: String,
+    pub kind: String,
+    pub status: String,
+    pub subject: Option<String>,
+    pub slides: i64,
+    pub corrected: i64,
+}
+
+/// 슬라이드 1장 + 그 구간 발화 + 최신 교정본
+#[derive(Debug)]
+pub struct SlideView {
+    pub no: i64,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub image: Option<String>,
+    pub page: Option<(String, i64)>,
+    pub text: Option<String>,
+    /// (원문, 단어 json) 발화 순서대로
+    pub utterances: Vec<(String, String)>,
+    /// (교정본, 제목, 버전)
+    pub corrected: Option<(String, Option<String>, i64)>,
 }
 
 impl Store {
@@ -166,13 +201,100 @@ impl Store {
                 st.execute(params![lecture_id, i as i64, s.start_ms, s.end_ms, s.raw_text, s.words_json, s.slide_idx])?;
             }
             let mut st = tx.prepare(
-                "INSERT INTO slides (lecture_id, idx, start_s, end_s, image, pdf, page, score) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                "INSERT INTO slides (lecture_id, idx, start_s, end_s, image, pdf, page, score, text) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             )?;
             for (i, s) in slides.iter().enumerate() {
-                st.execute(params![lecture_id, i as i64, s.start_s, s.end_s, s.image, s.pdf, s.page, s.score])?;
+                st.execute(params![lecture_id, i as i64, s.start_s, s.end_s, s.image, s.pdf, s.page, s.score, s.text])?;
             }
         }
         tx.commit()
+    }
+
+    pub fn set_subject(&self, id: i64, subject: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE lectures SET subject = ?1 WHERE id = ?2", params![subject, id]).map(|_| ())
+    }
+
+    pub fn list_lectures(&self) -> rusqlite::Result<Vec<LectureInfo>> {
+        let mut st = self.conn.prepare(
+            "SELECT l.id, l.title, l.kind, l.status, l.subject,
+                    (SELECT COUNT(*) FROM slides s WHERE s.lecture_id = l.id),
+                    (SELECT COUNT(DISTINCT c.slide_idx) FROM corrections c WHERE c.lecture_id = l.id)
+             FROM lectures l ORDER BY l.id",
+        )?;
+        st.query_map([], |r| {
+            Ok(LectureInfo {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                kind: r.get(2)?,
+                status: r.get(3)?,
+                subject: r.get(4)?,
+                slides: r.get(5)?,
+                corrected: r.get(6)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// 슬라이드 번호 `from..=to` (1부터). 발화는 slide_idx로 묶는다.
+    pub fn slides(&self, lecture: i64, from: i64, to: i64) -> rusqlite::Result<Vec<SlideView>> {
+        let mut st = self.conn.prepare(
+            "SELECT idx, start_s, end_s, image, pdf, page, text FROM slides
+             WHERE lecture_id = ?1 AND idx BETWEEN ?2 AND ?3 ORDER BY idx",
+        )?;
+        let mut out: Vec<SlideView> = st
+            .query_map(params![lecture, from - 1, to - 1], |r| {
+                let pdf: Option<String> = r.get(4)?;
+                let page: Option<i64> = r.get(5)?;
+                Ok(SlideView {
+                    no: r.get::<_, i64>(0)? + 1,
+                    start_s: r.get(1)?,
+                    end_s: r.get(2)?,
+                    image: r.get(3)?,
+                    page: pdf.zip(page),
+                    text: r.get(6)?,
+                    utterances: vec![],
+                    corrected: None,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut us = self.conn.prepare(
+            "SELECT raw_text, words_json FROM segments WHERE lecture_id = ?1 AND slide_idx = ?2 ORDER BY idx",
+        )?;
+        let mut cs = self.conn.prepare(
+            "SELECT text, title, version FROM corrections WHERE lecture_id = ?1 AND slide_idx = ?2
+             ORDER BY version DESC LIMIT 1",
+        )?;
+        for v in &mut out {
+            v.utterances = us.query_map(params![lecture, v.no - 1], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            v.corrected = cs.query_row(params![lecture, v.no - 1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        }
+        Ok(out)
+    }
+
+    /// 새 버전으로 교정본 저장. 돌려주는 값 = 버전 번호.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_correction(
+        &self,
+        lecture: i64,
+        no: i64,
+        author: &str,
+        text: &str,
+        edits_json: &str,
+        summary: Option<&str>,
+        title: Option<&str>,
+        notes: Option<&str>,
+    ) -> rusqlite::Result<i64> {
+        let v: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM corrections WHERE lecture_id = ?1 AND slide_idx = ?2",
+            params![lecture, no - 1],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO corrections (lecture_id, slide_idx, version, author, text, edits_json, summary, title, notes)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![lecture, no - 1, v, author, text, edits_json, summary, title, notes],
+        )?;
+        Ok(v)
     }
 }
 
@@ -210,6 +332,24 @@ mod tests {
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", p.display()));
         }
+    }
+
+    #[test]
+    fn slides_group_utterances_and_latest_correction() {
+        let mut s = Store::open(Path::new(":memory:")).unwrap();
+        let id = s.upsert_lecture("t", "a.mp4", "h", "video").unwrap();
+        let seg = |t: &str, sl| SegmentRow { start_ms: 0, end_ms: 1, raw_text: t.into(), words_json: "[]".into(), slide_idx: Some(sl) };
+        let sl = || SlideRow { start_s: 0.0, end_s: 1.0, image: None, pdf: Some("a.pdf".into()), page: Some(3), score: Some(0.9), text: Some("Type bool".into()) };
+        s.replace_results(id, &[seg("가", 0), seg("나", 1), seg("다", 1)], &[sl(), sl()]).unwrap();
+        s.add_correction(id, 2, "claude", "나 다 v1", "[]", None, None, None).unwrap();
+        assert_eq!(s.add_correction(id, 2, "claude", "나 다 v2", "[]", None, Some("제목"), None).unwrap(), 2);
+        let v = s.slides(id, 2, 2).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].utterances.iter().map(|u| u.0.as_str()).collect::<Vec<_>>(), ["나", "다"]);
+        assert_eq!(v[0].corrected, Some(("나 다 v2".into(), Some("제목".into()), 2)));
+        assert_eq!(v[0].page, Some(("a.pdf".into(), 3)));
+        let l = &s.list_lectures().unwrap()[0];
+        assert_eq!((l.slides, l.corrected), (2, 1));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // lecnote daemon: 127.0.0.1 로컬 HTTP API(랜덤 토큰 인증), 작업 큐(GPU 작업 1개씩), SSE 진행률
 
+mod api;
 mod pipeline;
 
 use axum::{
@@ -75,7 +76,13 @@ async fn main() {
         .route("/jobs", post(create_job))
         .route("/jobs/{id}", get(job_status))
         .route("/jobs/{id}/events", get(job_events))
+        .route("/lectures", get(api::lectures))
         .route("/lectures/{id}", get(lecture_summary))
+        .route("/lectures/{id}/outline", get(api::outline))
+        .route("/lectures/{id}/slides", get(api::slides))
+        .route("/lectures/{id}/slides/{no}/image", get(api::slide_image))
+        .route("/lectures/{id}/slides/{no}/correction", post(api::save_correction))
+        .route("/glossary/{subject}", get(api::get_glossary).post(api::add_glossary))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 
@@ -114,6 +121,9 @@ async fn create_job(State(app): State<App>, Json(spec): Json<JobSpec>) -> Result
         let s = app.store.lock().unwrap();
         let ise = |x: DbError| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string());
         let lecture = s.upsert_lecture(&title, &spec.media.to_string_lossy(), &hash, kind).map_err(ise)?;
+        if spec.subject.is_some() {
+            s.set_subject(lecture, spec.subject.as_deref()).map_err(ise)?;
+        }
         (lecture, s.add_job(lecture).map_err(ise)?)
     };
     app.bus.emit(job, "job", "queued", 0.0, "");

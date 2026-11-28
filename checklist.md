@@ -53,4 +53,13 @@
 - [x] HTTP 127.0.0.1:랜덤포트, Bearer 토큰(OS 난수), daemon.json에 port/token/pid
 - [x] API: POST /jobs, GET /jobs/{id}, GET /jobs/{id}/events (SSE), GET /lectures/{id}
 - [x] E2E (3분 구간): 처음 63.1s / 그대로 0.6s(전부 캐시) / sim만 변경 6.8s(STT 캐시, 슬라이드·매칭만 재실행). 토큰 없으면 401
-- [ ] (M6 이후) MCP용 조회 API, 작업 취소, daemon 자동 실행/종료, 7장 나머지 테이블
+- [ ] 작업 취소, daemon 자동 종료, 7장 나머지 테이블
+
+## M6 mcp
+- [x] daemon API: /lectures, outline, slides(최대 5장, ⟦단어|p⟧, review=full), slide image, correction(edits만), glossary
+- [x] core: corrections 테이블(버전, 원문 보존), apply_edits(at 근처, ⟦⟧ 제거, 숫자 변경 경고)
+- [x] crates/mcp (rmcp 3.12 stdio): 도구 9개 + correct_lecture 프롬프트, LECNOTE_SCOPE 범위 강제, daemon 자동 실행(분리 프로세스, stdio null)
+- [x] Claude Code headless(`claude -p "/mcp__lecnote__correct_lecture 1"`, --strict-mcp-config, mcp 도구만 허용)로 7/7장 교정
+- [x] 효과: 정답지 CER 8.33% → 5.79%. 79s, 출력 토큰 10.3k
+- [x] 발견·수정: 프롬프트 인자는 문자열, reason null 허용, 용어집 요청 내 중복
+- [ ] 목차 제목 휴리스틱 개선 (지금은 PDF 섹션 머리글), 슬라이드 이미지 width 파라미터, get_related/search/export/materials (M10~M15)

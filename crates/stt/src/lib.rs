@@ -141,7 +141,7 @@ pub fn decode_pcm(media: &Path, range: Option<(f64, f64)>) -> std::io::Result<Ve
 /// whisper.cpp는 프롬프트가 n_text_ctx/2(224토큰)를 넘으면 앞을 잘라낸다 → 중요한 용어를 뒤에 둔다.
 pub fn glossary_prompt(txt: &str) -> String {
     txt.lines()
-        .map(str::trim)
+        .map(|l| l.split(" #").next().unwrap_or("").trim()) // "용어  # claude" 같은 줄 끝 주석 제거
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect::<Vec<_>>()
         .join(", ")
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn glossary_skips_comments_and_blanks() {
-        assert_eq!(glossary_prompt("# C++\ncin\n\n  cout \n"), "cin, cout");
+        assert_eq!(glossary_prompt("# C++\ncin\n\n  cout \ntypecasting  # claude\n"), "cin, cout, typecasting");
     }
 
     #[test]

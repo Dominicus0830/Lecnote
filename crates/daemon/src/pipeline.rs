@@ -16,6 +16,8 @@ use tokio::sync::broadcast;
 pub struct JobSpec {
     pub media: PathBuf,
     pub title: Option<String>,
+    /// 과목 (용어집 파일 이름, MCP 범위 subject:<이름>)
+    pub subject: Option<String>,
     pub pdfs: Vec<PathBuf>,
     /// (시작초, 길이초). 테스트나 일부 구간만 처리할 때
     pub range: Option<(f64, f64)>,
@@ -37,6 +39,7 @@ impl Default for JobSpec {
         Self {
             media: PathBuf::new(),
             title: None,
+            subject: None,
             pdfs: vec![],
             range: None,
             model: home().join("models").join("ggml-large-v3.bin"),
@@ -72,7 +75,8 @@ struct SlidesOut {
     thumbs: Vec<Vec<u8>>,
 }
 
-type MatchOut = Vec<Option<(String, i64, f32)>>;
+/// 슬라이드마다 (PDF 이름, 쪽, 점수, 쪽 텍스트). 점수 미달이면 None.
+type MatchOut = Vec<Option<(String, i64, f32, String)>>;
 
 /// 진행 상황을 SSE 구독자와 GET /jobs/{id}에 같이 알린다.
 #[derive(Clone)]
@@ -212,12 +216,14 @@ impl Worker {
                         lecnote_pdf::init(&d).map_err(|x| format!("pdfium 로드 실패 ({}): {x}", d.display()))?;
                         self.pdfium_ready = true;
                     }
-                    let (mut label, mut cands) = (Vec::new(), Vec::new());
+                    // label: 후보 화면 → (PDF 이름, 쪽, 쪽 텍스트 인덱스)
+                    let (mut label, mut cands, mut texts) = (Vec::new(), Vec::new(), Vec::new());
                     for p in &spec.pdfs {
                         let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                         for (i, pg) in lecnote_pdf::load(p, 512).map_err(|x| e(&x))?.iter().enumerate() {
+                            texts.push(pg.text.clone());
                             for th in page_views(&pg.gray, pg.w, pg.h, spec.aspect) {
-                                label.push((name.clone(), i as i64 + 1));
+                                label.push((name.clone(), i as i64 + 1, texts.len() - 1));
                                 cands.push(th);
                             }
                         }
@@ -225,7 +231,11 @@ impl Worker {
                     let mut m: MatchOut = Vec::new();
                     for (k, th) in sl.thumbs.iter().enumerate() {
                         let arr: &[u8; 4096] = th.as_slice().try_into().map_err(|_| "썸네일 크기 오류".to_string())?;
-                        m.push(best_match(arr, &cands).filter(|(_, s)| *s >= spec.min_match).map(|(i, s)| (label[i].0.clone(), label[i].1, s)));
+                        m.push(
+                            best_match(arr, &cands)
+                                .filter(|(_, s)| *s >= spec.min_match)
+                                .map(|(i, s)| (label[i].0.clone(), label[i].1, s, texts[label[i].2].clone())),
+                        );
                         bus.emit(job, "match", "progress", 100.0 * (k + 1) as f32 / sl.thumbs.len() as f32, "");
                     }
                     cache.put("match", &mkey, &m).map_err(|x| e(&x))?;
@@ -263,6 +273,7 @@ impl Worker {
                             pdf: m.as_ref().map(|x| x.0.clone()),
                             page: m.as_ref().map(|x| x.1),
                             score: m.as_ref().map(|x| x.2 as f64),
+                            text: m.as_ref().map(|x| x.3.clone()),
                         }
                     })
                     .collect()
