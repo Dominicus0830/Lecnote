@@ -1,18 +1,15 @@
 // 노트 탭(요약 노트·개념도 목록, 삭제) + 노트 화면(마크다운 본문, 개념도는 관계 라벨을 가렸다가 공개). 노트는 학습 대화에서 Claude가 만든다
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { del, errText, getJson, type Note } from '@/lib/api'
+import { mmdd } from '@/lib/format'
 import { Md } from './Chat'
 
 const KIND: Record<Note['kind'], string> = { summary: '요약', map: '개념도' }
-const date = (t: number) => {
-  const d = new Date(t * 1000)
-  return `${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
-}
 
 export function Notes({ subjectId, onOpen }: { subjectId: number; onOpen: (id: number) => void }) {
   const [notes, setNotes] = useState<Note[] | null>(null)
@@ -73,7 +70,7 @@ export function Notes({ subjectId, onOpen }: { subjectId: number; onOpen: (id: n
       {!notes && !error && <p className="py-3 text-muted-foreground">불러오는 중입니다.</p>}
       {notes?.length === 0 && <p className="py-3 text-muted-foreground">노트가 없습니다. 학습 대화에서 "요약 노트"나 "개념도"를 써 보세요.</p>}
       {!!notes?.length && (
-        <Table>
+        <Table aria-label="노트 목록">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>제목</TableHead>
@@ -91,7 +88,7 @@ export function Notes({ subjectId, onOpen }: { subjectId: number; onOpen: (id: n
                 </TableCell>
                 <TableCell className="text-muted-foreground">{KIND[n.kind]}</TableCell>
                 <TableCell className="font-mono text-xs text-muted-foreground">{n.lecture_no != null ? String(n.lecture_no).padStart(2, '0') : '–'}</TableCell>
-                <TableCell className="text-right font-mono text-xs text-muted-foreground">{date(n.created_at)}</TableCell>
+                <TableCell className="text-right font-mono text-xs text-muted-foreground">{mmdd(n.created_at)}</TableCell>
                 <TableCell className="text-right">
                   <Button
                     size="sm"
@@ -147,31 +144,48 @@ export function Notes({ subjectId, onOpen }: { subjectId: number; onOpen: (id: n
   )
 }
 
-/** 노트 화면. 개념도는 관계 라벨을 가린 채 열고(먼저 떠올려 보기), "관계 보기"로 공개 */
+/** 노트 화면. 개념도는 관계 라벨을 "?"로 가린 채 열고(먼저 떠올려 보기), ?를 눌러 하나씩 또는 "관계 모두 보기"로 공개 */
 export function NoteView({ id, subjectName, onBack }: { id: number; subjectName: string; onBack: () => void }) {
   const [note, setNote] = useState<Note | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** 지워진 노트: 다시 불러와도 소용없다 */
+  const [gone, setGone] = useState(false)
   const [hidden, setHidden] = useState(true)
+  const article = useRef<HTMLElement>(null)
   const load = () =>
     getJson<Note>(`/notes/${id}`).then(
       (n) => {
         setNote(n)
         setError(null)
       },
-      (e) => setError(`노트를 불러오지 못했습니다. ${errText(e)}`),
+      (e) => {
+        const m = errText(e)
+        setGone(m.includes('노트가 없습니다'))
+        setError(`노트를 불러오지 못했습니다. ${m}`)
+      },
     )
   useEffect(() => {
     load()
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 열면 본문에 포커스: 바로 키보드로 스크롤
+  useEffect(() => {
+    if (note) article.current?.focus()
+  }, [note])
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('[role=dialog]')) onBack()
+      if (e.key !== 'Escape' || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return
+      if (!document.querySelector('[role=dialog]')) onBack()
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   }, [onBack])
 
-  const hasMap = note?.body.includes('```mermaid')
+  const hasMap = note?.kind === 'map'
+  const toggle = () => {
+    // 다시 가리면 하나씩 연 라벨도 닫는다
+    if (!hidden) article.current?.querySelectorAll('span.edgeLabel.shown').forEach((s) => s.classList.remove('shown'))
+    setHidden(!hidden)
+  }
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
@@ -183,23 +197,30 @@ export function NoteView({ id, subjectName, onBack }: { id: number; subjectName:
           {note?.title}
         </h1>
         {hasMap && (
-          <Button variant="outline" size="sm" className="ml-auto" aria-pressed={!hidden} onClick={() => setHidden(!hidden)}>
-            {hidden ? '관계 보기' : '관계 가리기'}
+          <Button variant="outline" size="sm" className="ml-auto" onClick={toggle}>
+            {hidden ? '관계 모두 보기' : '관계 다시 가리기'}
           </Button>
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-6 py-8">
         {error && (
           <p className="flex items-center gap-3 text-destructive">
-            {error}
-            <Button variant="ghost" size="sm" onClick={load}>
-              다시 불러오기
-            </Button>
+            {gone ? '노트가 없습니다. 지워졌을 수 있습니다.' : error}
+            {!gone && (
+              <Button variant="ghost" size="sm" onClick={load}>
+                다시 불러오기
+              </Button>
+            )}
           </p>
         )}
         {!note && !error && <p className="text-muted-foreground">불러오는 중입니다.</p>}
         {note && (
-          <article className={`mx-auto flex max-w-3xl flex-col gap-4 text-read ${hasMap && hidden ? 'hide-edge-labels' : ''}`}>
+          // 요약은 읽기 폭(68ch, 다른 화면과 같게), 개념도는 넓게
+          <article
+            ref={article}
+            tabIndex={-1}
+            className={`mx-auto flex flex-col gap-4 text-read outline-none ${hasMap ? 'max-w-5xl' : 'max-w-[68ch]'} ${hasMap && hidden ? 'hide-edge-labels' : ''}`}
+          >
             <p className="text-xs text-muted-foreground">
               {KIND[note.kind]}
               {note.lecture_no != null && (
@@ -208,7 +229,7 @@ export function NoteView({ id, subjectName, onBack }: { id: number; subjectName:
                   <span className="font-mono">{String(note.lecture_no).padStart(2, '0')}</span>회차
                 </>
               )}
-              {hasMap && hidden && ' · 화살표가 무슨 관계인지 먼저 떠올려 본 뒤 "관계 보기"를 누르세요.'}
+              {hasMap && hidden && ' · 화살표가 무슨 관계인지 먼저 떠올려 보고, ?를 눌러 하나씩 확인하세요.'}
             </p>
             <Md text={note.body} />
           </article>

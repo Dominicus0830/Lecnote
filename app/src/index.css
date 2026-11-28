@@ -201,5 +201,7 @@
 .md.streaming > :last-child::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 4px; vertical-align: -2px; background: var(--muted-foreground); }
 
 /* 개념도: 관계 라벨 가리기 (빈 지도 회상 → 공개, 연구 문서 D.3) */
-.hide-edge-labels .mermaid-figure .edgeLabel { visibility: hidden; }
-.mermaid-figure svg { max-width: none; height: auto; }
+/* 가린 관계 라벨: 글자 자리에 "?"를 두고, 누르면(.shown) 그 라벨만 공개. 라벨 없는 선은 그대로 */
+.hide-edge-labels .mermaid-figure span.edgeLabel:not(.shown) p:not(:empty) { position: relative; color: transparent; cursor: pointer; }
+.hide-edge-labels .mermaid-figure span.edgeLabel:not(.shown) p:not(:empty)::after { content: "?"; position: absolute; inset: 0; color: var(--muted-foreground); text-align: center; }
+.mermaid-figure svg { height: auto; }

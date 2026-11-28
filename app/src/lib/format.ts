@@ -74,3 +74,9 @@ export function when(s: string, now = new Date()) {
   const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
   return s.startsWith(today) ? s.slice(11, 16) : day(s)
 }
+
+/** 유닉스 초 → "11.29" (목록의 만든 날) */
+export function mmdd(t: number) {
+  const d = new Date(t * 1000)
+  return `${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
+}

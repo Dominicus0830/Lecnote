@@ -25,6 +25,17 @@ pub fn validate(kind: &str, title: &str, body: &str) -> Result<(), String> {
     if body.contains("%%{") {
         return Err("Mermaid 설정 지시문(%%{ … }%%)은 쓸 수 없습니다.".into());
     }
+    // 앱 창을 외부로 보내는 링크(click), 외부 요청이 될 수 있는 스타일 구문은 받지 않는다 (앱 렌더러도 같은 줄을 뺀다)
+    let bad = body
+        .lines()
+        .map(str::trim_start)
+        .find(|l| ["click ", "style ", "classDef ", "linkStyle "].iter().any(|k| l.starts_with(k)));
+    if let Some(l) = bad {
+        return Err(format!("Mermaid의 click·style·classDef·linkStyle 줄은 쓸 수 없습니다: {}", l.chars().take(40).collect::<String>()));
+    }
+    if body.contains("```mermaid\n---") {
+        return Err("Mermaid 머리말(---) 설정은 쓸 수 없습니다.".into());
+    }
     match kind {
         "summary" => Ok(()),
         "map" if body.contains("```mermaid") => Ok(()),
@@ -87,6 +98,9 @@ mod tests {
         assert!(validate("map", "개념도", "```mermaid\ngraph LR\nA-->B\n```").is_ok());
         assert!(validate("map", "개념도", "A → B").is_err(), "개념도는 mermaid 블록 필수");
         assert!(validate("map", "개념도", "```mermaid\n%%{init: {\"securityLevel\": \"loose\"}}%%\ngraph LR\n```").is_err());
+        assert!(validate("map", "개념도", "```mermaid\ngraph LR\nA-->B\n  click A href \"https://x\"\n```").is_err(), "링크 금지");
+        assert!(validate("map", "개념도", "```mermaid\ngraph LR\nA-->B\nstyle A fill:url(https://x)\n```").is_err());
+        assert!(validate("map", "개념도", "```mermaid\n---\nconfig: {}\n---\ngraph LR\n```").is_err());
         assert!(validate("summary", " ", "x").is_err());
         assert!(validate("essay", "t", "x").is_err());
     }

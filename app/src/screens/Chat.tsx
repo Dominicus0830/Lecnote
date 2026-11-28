@@ -1,5 +1,5 @@
 // ⑦ 학습 대화: 왼쪽 이 과목 대화 목록, 가운데 대화(문서처럼, 도구 호출은 한 줄), 오른쪽 범위·사용량. Claude Code headless를 daemon이 띄운다
-import { Children, cloneElement, isValidElement, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { Children, cloneElement, createContext, isValidElement, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -510,9 +510,22 @@ const md: Components = {
   // ```mermaid 블록은 도식으로 (개념도)
   pre: ({ children }) => {
     const c = Children.only(children)
-    if (isValidElement<{ className?: string; children?: ReactNode }>(c) && c.props.className?.includes('language-mermaid')) return <Mermaid code={String(c.props.children ?? '').trim()} />
+    if (isValidElement<{ className?: string; children?: ReactNode }>(c) && c.props.className?.includes('language-mermaid')) return <MermaidBlock code={String(c.props.children ?? '').trim()} />
     return <pre>{children}</pre>
   },
+}
+
+/** 답을 쓰는 중인지: 쓰는 중이면 도식을 그리지 않고 원문만 (글자마다 다시 그리며 오류가 깜빡이지 않게) */
+const Streaming = createContext(false)
+function MermaidBlock({ code }: { code: string }) {
+  const streaming = useContext(Streaming)
+  if (streaming)
+    return (
+      <pre>
+        <code>{code}</code>
+      </pre>
+    )
+  return <Mermaid code={code} />
 }
 
 /** GFM(표) + 한중일 강조 보정: 표준 규칙은 "**대입(assignment)**이다"처럼 괄호 뒤에 한글이 붙으면 굵게를 닫지 못한다 */
@@ -522,9 +535,11 @@ const REMARK = [remarkGfm, remarkCjkFriendly]
 export function Md({ text, streaming }: { text: string; streaming?: boolean }) {
   return (
     <div className={`md break-keep ${streaming ? 'streaming' : ''}`}>
-      <Markdown remarkPlugins={REMARK} components={md}>
-        {text}
-      </Markdown>
+      <Streaming.Provider value={!!streaming}>
+        <Markdown remarkPlugins={REMARK} components={md}>
+          {text}
+        </Markdown>
+      </Streaming.Provider>
     </div>
   )
 }

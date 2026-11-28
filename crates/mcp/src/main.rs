@@ -396,7 +396,7 @@ impl Lecnote {
         }
     }
 
-    #[tool(description = "학습 노트 저장. summary: 슬라이드 순서가 아닌 개념 단위 절, 절마다 근거 범위 [슬라이드 #n–#m]·확인 질문 2~3개, 끝에 '헷갈리는 점' 표. map: ```mermaid graph LR 개념도(노드 15개 이하, 간선마다 관계 라벨, accTitle 한 줄) + 바로 아래 근거 줄. 색·스타일·%%{init} 지시문 쓰지 말 것.")]
+    #[tool(description = "학습 노트 저장. summary: 슬라이드 순서가 아닌 개념 단위 절, 절마다 근거 범위 [슬라이드 #n–#m]·확인 질문 2~3개, 끝에 '헷갈리는 점' 표. map: ```mermaid 개념도(노드 15개 이하, 간선마다 관계 라벨, accTitle 한 줄, 노드 7개 넘으면 graph TD 아니면 LR) + 바로 아래 근거 줄(슬라이드 번호만, 관계 내용 반복 금지). click·style·classDef·linkStyle·%%{init}·머리말(---) 금지.")]
     async fn save_note(&self, Parameters(mut a): Parameters<SaveNote>) -> R {
         let subject = match self.target_subject(a.subject.take()).await {
             Ok(s) => s,

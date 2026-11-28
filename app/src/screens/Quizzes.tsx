@@ -6,14 +6,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { del, errText, getJson, type Question, type Quiz } from '@/lib/api'
+import { mmdd } from '@/lib/format'
 
 /** 무엇을 풀지: 퀴즈 하나 또는 과목의 틀린 문항 */
 export type QuizSource = { quiz: number; title: string } | { wrong: number; title: string; concept?: string }
 
-const date = (t: number) => {
-  const d = new Date(t * 1000)
-  return `${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
-}
 
 export function Quizzes({ subjectId, onRun }: { subjectId: number; onRun: (s: QuizSource) => void }) {
   const [quizzes, setQuizzes] = useState<Quiz[] | null>(null)
@@ -123,7 +120,7 @@ export function Quizzes({ subjectId, onRun }: { subjectId: number; onRun: (s: Qu
                     </span>
                   )}
                 </TableCell>
-                <TableCell className="text-right font-mono text-xs text-muted-foreground">{date(z.created_at)}</TableCell>
+                <TableCell className="text-right font-mono text-xs text-muted-foreground">{mmdd(z.created_at)}</TableCell>
                 <TableCell className="text-right">
                   <Button
                     size="sm"
