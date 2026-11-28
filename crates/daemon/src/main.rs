@@ -110,6 +110,7 @@ async fn main() {
         .route("/exams/{id}", patch(exams::update).delete(exams::delete))
         .route("/exams/{id}/cards", get(cards::exam_cards))
         .route("/exams/{id}/questions", get(exams::questions))
+        .route("/calendar", get(exams::calendar))
         .route("/notes", get(notes::list).post(notes::add))
         .route("/notes/{id}", get(notes::get).delete(notes::delete))
         .route("/quizzes/{id}", get(quiz::get).delete(quiz::delete))

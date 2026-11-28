@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use lecnote_core::{Exam, Question, Store};
+use lecnote_core::{CalEvent, Exam, Question, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -74,4 +74,9 @@ pub async fn delete(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Val
 
 pub async fn questions(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Vec<Question>>> {
     app.store.lock().unwrap().exam_questions(id).map(Json).map_err(ise)
+}
+
+/// 캘린더·대시보드: 전 과목 시험 날짜·Canvas 과제 마감·Canvas 일정 (시각 순). 범위 거르기는 앱이 한다(몇 백 개 수준)
+pub async fn calendar(State(app): State<App>) -> Res<Json<Vec<CalEvent>>> {
+    Ok(Json(app.store.lock().unwrap().calendar().map_err(ise)?))
 }

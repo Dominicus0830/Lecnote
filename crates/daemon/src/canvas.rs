@@ -219,15 +219,17 @@ fn course_of(app: &App, subject: i64) -> Res<i64> {
     v.ok_or(bad("이 과목은 Canvas 과목과 연결되어 있지 않습니다."))
 }
 
-/// 과목 동기화: 공지(최근 1년)·과제/퀴즈·파일·강의계획서. 종류별로 따로 실패할 수 있다(학생 권한)
+/// 과목 동기화: 공지(전체)·과제/퀴즈·파일·일정(캘린더 이벤트)·강의계획서. 종류별로 따로 실패할 수 있다(학생 권한)
 pub async fn sync(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
     let course = course_of(&app, id)?;
     let since = "2000-01-01";
     let mut result = serde_json::Map::new();
-    let jobs: [(&str, String); 3] = [
+    let jobs: [(&str, String); 4] = [
         ("announcement", format!("/api/v1/announcements?context_codes[]=course_{course}&start_date={since}&per_page=50")),
         ("assignment", format!("/api/v1/courses/{course}/assignments?per_page=50&order_by=due_at")),
         ("file", format!("/api/v1/courses/{course}/files?per_page=50&sort=updated_at&order=desc")),
+        // all_events=true: 날짜 범위 없이 과목 일정 전부 (과제 마감은 assignment에서)
+        ("event", format!("/api/v1/calendar_events?context_codes[]=course_{course}&type=event&all_events=true&per_page=50")),
     ];
     for (kind, path) in jobs {
         let items = match get_all(&path).await {
@@ -295,6 +297,17 @@ fn to_item(kind: &str, x: &Value) -> Option<CanvasItem> {
             due_at: None,
             url: s("url"),
             size: x["size"].as_i64(),
+            local_path: None,
+        },
+        "event" => CanvasItem {
+            kind: kind.into(),
+            canvas_id: id,
+            title: s("title")?,
+            body: html_text(x["description"].as_str().unwrap_or("")),
+            at: s("start_at"),
+            due_at: None,
+            url: None,
+            size: None,
             local_path: None,
         },
         _ => return None,

@@ -436,6 +436,18 @@ pub struct CanvasItem {
     pub local_path: Option<String>,
 }
 
+/// 캘린더 한 칸: kind exam(at = "YYYY-MM-DD" 현지) | assignment·event(at = Canvas ISO, UTC)
+#[derive(Debug, Serialize)]
+pub struct CalEvent {
+    pub subject_id: i64,
+    pub subject: String,
+    pub kind: String,
+    pub title: String,
+    pub at: String,
+    /// 시험 id 또는 Canvas id
+    pub id: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Exam {
     pub id: i64,
@@ -1024,6 +1036,23 @@ impl Store {
                 })
             })?
             .collect()
+    }
+
+    /// 캘린더·대시보드: 모든 과목의 시험(날짜)·Canvas 과제 마감·Canvas 일정. 시각 순
+    pub fn calendar(&self) -> rusqlite::Result<Vec<CalEvent>> {
+        let mut v: Vec<CalEvent> = self
+            .conn
+            .prepare(
+                "SELECT e.subject_id, s.name, 'exam', e.name, e.date, e.id FROM exams e JOIN subjects s ON s.id = e.subject_id WHERE e.date IS NOT NULL
+                 UNION ALL
+                 SELECT c.subject_id, s.name, c.kind, c.title, CASE c.kind WHEN 'assignment' THEN c.due_at ELSE c.at END, c.canvas_id
+                   FROM canvas_items c JOIN subjects s ON s.id = c.subject_id
+                  WHERE (c.kind = 'assignment' AND c.due_at IS NOT NULL) OR (c.kind = 'event' AND c.at IS NOT NULL)",
+            )?
+            .query_map([], |r| Ok(CalEvent { subject_id: r.get(0)?, subject: r.get(1)?, kind: r.get(2)?, title: r.get(3)?, at: r.get(4)?, id: r.get(5)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        v.sort_by(|a, b| a.at.cmp(&b.at));
+        Ok(v)
     }
 
     pub fn set_canvas_file_path(&self, subject: i64, canvas_id: i64, path: &str) -> rusqlite::Result<()> {
@@ -1737,6 +1766,28 @@ mod tests {
         let sub = &s.list_subjects().unwrap()[0];
         assert_eq!(sub.canvas_course, Some(99424));
         assert!(sub.canvas_synced.is_some());
+        let item = |kind: &str, id: i64, at: Option<&str>, due: Option<&str>| CanvasItem {
+            kind: kind.into(),
+            canvas_id: id,
+            title: format!("{kind}{id}"),
+            body: String::new(),
+            at: at.map(Into::into),
+            due_at: due.map(Into::into),
+            url: None,
+            size: None,
+            local_path: None,
+        };
+        s.replace_canvas_items(subj, "assignment", &[item("assignment", 10, Some("2026-11-01T00:00:00Z"), Some("2026-12-05T14:59:00Z")), item("assignment", 11, None, None)]).unwrap();
+        s.replace_canvas_items(subj, "event", &[item("event", 20, Some("2026-12-01T01:00:00Z"), None)]).unwrap();
+        s.add_exam(subj, "기말고사", Some("2026-12-15"), &[]).unwrap();
+        s.add_exam(subj, "날짜 미정", None, &[]).unwrap();
+        let cal = s.calendar().unwrap();
+        assert_eq!(
+            cal.iter().map(|e| (e.kind.as_str(), e.at.as_str())).collect::<Vec<_>>(),
+            [("event", "2026-12-01T01:00:00Z"), ("assignment", "2026-12-05T14:59:00Z"), ("exam", "2026-12-15")],
+            "마감 없는 과제·날짜 없는 시험은 빠지고 시각 순"
+        );
+        assert_eq!(cal[0].subject, "게임프로그래밍입문");
         s.set_canvas_course(subj, None).unwrap();
         assert!(s.canvas_items(subj, None).unwrap().is_empty(), "연결을 끊으면 가져온 항목도 지운다");
     }
