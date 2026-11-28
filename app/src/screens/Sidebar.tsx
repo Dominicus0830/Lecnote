@@ -1,6 +1,7 @@
 // 왼쪽 과목 목록: 과목 고르기, 새 과목 만들기(이름 입력 → Enter), 과목 없는 회차 묶음
 import { useState } from 'react'
-import { Plus } from 'lucide-react'
+import { PanelLeftClose, Plus } from 'lucide-react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { errText, postJson, type Subject } from '@/lib/api'
@@ -70,16 +71,26 @@ export function SubjectNameForm({
   )
 }
 
-type Props = { subjects: Subject[]; unassigned: number; sel: Sel | null; onSelect: (s: Sel) => void; onCreated: (s: Subject) => void }
+type Props = { subjects: Subject[]; unassigned: number; sel: Sel | null; onSelect: (s: Sel) => void; onCreated: (s: Subject) => void; /** 패널 접기 (아이콘 줄의 과목으로 다시 편다) */ onCollapse: () => void }
 
-export function Sidebar({ subjects, unassigned, sel, onSelect, onCreated }: Props) {
+export function Sidebar({ subjects, unassigned, sel, onSelect, onCreated, onCollapse }: Props) {
   const [adding, setAdding] = useState(false)
   const item = (on: boolean) =>
     `flex h-7 w-full items-center gap-2 rounded-md px-2 text-left transition-colors ${on ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`
 
   return (
     <nav aria-label="과목" className="flex w-56 shrink-0 flex-col gap-1 border-r bg-surface p-3">
-      <h2 className="px-2 pt-1 pb-1 text-xs text-muted-foreground">과목</h2>
+      <div className="flex h-7 items-center pl-2">
+        <h2 className="flex-1 text-xs text-muted-foreground">과목</h2>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="과목 패널 접기" onClick={onCollapse}>
+              <PanelLeftClose strokeWidth={1.75} />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>과목 패널 접기 (왼쪽 "과목"으로 다시 열기)</TooltipContent>
+        </Tooltip>
+      </div>
       {subjects.map((s) => (
         <button key={s.id} className={item(sel === s.id)} aria-current={sel === s.id ? 'page' : undefined} onClick={() => onSelect(s.id)}>
           <span className="min-w-0 flex-1 truncate">{s.name}</span>

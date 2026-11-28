@@ -244,7 +244,7 @@ export type Exam = { id: number; subject_id: number; name: string; date: string 
 
 /** Canvas에서 가져온 항목 (받기 주소는 오지 않음) */
 export type CanvasItem = {
-  kind: 'announcement' | 'assignment' | 'file' | 'syllabus'
+  kind: 'announcement' | 'assignment' | 'file' | 'syllabus' | 'event'
   canvas_id: number
   title: string
   body: string
@@ -253,5 +253,7 @@ export type CanvasItem = {
   size: number | null
   local_path: string | null
 }
+/** 캘린더 한 칸: exam은 at = "YYYY-MM-DD"(현지), assignment(마감)·event(Canvas 일정)는 ISO(UTC). id = 시험 id 또는 Canvas id */
+export type CalEvent = { subject_id: number; subject: string; kind: 'exam' | 'assignment' | 'event'; title: string; at: string; id: number }
 export type CanvasStatus = { connected: boolean; base: string; user: string | null; default_base: string }
 export type CanvasCourse = { id: number; name: string; term: string | null; code: string | null }

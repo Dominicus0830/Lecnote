@@ -233,3 +233,10 @@
 - 공지는 start_date=2000-01-01로 전체(기본은 최근 14일뿐). 파일 목록은 학생에게 막힌 과목이 있어 종류별로 따로 실패 허용.
 - 시험 범위 찾기: Claude가 get_canvas → list_lectures → add_exam. 사용자가 시험 대비에서 고칠 수 있음. MCP 응답에 Canvas 주소·파일 URL을 넣지 않음.
 - 과목 가져오기는 같은 이름의 과목이 있으면 그 과목에 연결(중복 생성 방지).
+
+## M17 대시보드·캘린더 (2026-11-29)
+- 일정 원천은 둘: 로컬 시험(date "YYYY-MM-DD", 현지) + canvas_items(assignment.due_at, event.at = ISO UTC). 앱이 localDay()로 현지 날짜로 바꿔 묶는다(KST 새벽 마감이 전날로 가지 않게).
+- /calendar는 범위 인자 없이 전부 돌려준다. 학기 단위 몇 백 개라 앱에서 거른다. ponytail: 수천 개가 되면 from/to 추가.
+- Canvas 일정은 type=event&all_events=true(날짜 범위 없이). 과제 마감은 assignments에서 이미 받으므로 type=assignment 일정은 받지 않는다(중복).
+- 과목 색은 캘린더·대시보드에서만 쓰는 계열 색(뜻 하나: 어느 과목). 과목 id 오름차순 인덱스로 고정. 강조색(primary)은 오늘·복습 수에만.
+- 최근 공지 묶음은 대시보드에 넣지 않았다(과목마다 요청 N번). 필요하면 /calendar처럼 전 과목 API 추가.

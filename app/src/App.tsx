@@ -1,12 +1,14 @@
-// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습, 퀴즈 풀이, 노트). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
+// 앱 셸: 아이콘 줄(대시보드·과목·캘린더·Canvas) + 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습, 퀴즈 풀이, 노트). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
 import { useEffect, useState } from 'react'
-import { Library, School } from 'lucide-react'
+import { CalendarDays, LayoutDashboard, Library, School } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, type Chat as ChatT, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { Chat } from '@/screens/Chat'
 import { Processing } from '@/screens/Processing'
 import { Reader } from '@/screens/Reader'
+import { Calendar } from '@/screens/Calendar'
 import { CanvasSettings } from '@/screens/CanvasSettings'
+import { Dashboard } from '@/screens/Dashboard'
 import { NoteView } from '@/screens/Notes'
 import { QuizRun } from '@/screens/QuizRun'
 import type { QuizSource } from '@/screens/Quizzes'
@@ -19,6 +21,9 @@ import { NewChatDialog } from '@/screens/SubjectHome'
 type Job = { lecture: Lecture; job: number; read: boolean }
 const LAST = 'lecnote.subject'
 const PANEL = 'lecnote.panel'
+const PAGE = 'lecnote.page'
+/** 아이콘 줄 화면. subject = 과목 화면(과목 패널 + 과목 메뉴) */
+type Page = 'dashboard' | 'subject' | 'calendar' | 'canvas'
 
 export default function App() {
   const [subjects, setSubjects] = useState<SubjectT[] | null>(null)
@@ -39,8 +44,12 @@ export default function App() {
   const [review, setReview] = useState<boolean | { id: number; title: string }>(false)
   const [quiz, setQuiz] = useState<QuizSource | null>(null)
   const [note, setNote] = useState<number | null>(null)
-  /** 아이콘 줄의 Canvas 연결 화면 */
-  const [canvasPage, setCanvasPage] = useState(false)
+  /** 아이콘 줄에서 고른 화면 (앱을 다시 열어도 기억, 처음은 대시보드) */
+  const [page, setPage0] = useState<Page>(() => (localStorage.getItem(PAGE) as Page | null) ?? 'dashboard')
+  const setPage = (p: Page) => {
+    localStorage.setItem(PAGE, p)
+    setPage0(p)
+  }
   /** 과목 패널 펼침 (앱을 다시 열어도 기억) */
   const [panel, setPanel] = useState(() => localStorage.getItem(PANEL) !== 'closed')
   const setPanelOpen = (o: boolean) => {
@@ -74,7 +83,7 @@ export default function App() {
   }, [busy])
 
   const select = (s: Sel) => {
-    setCanvasPage(false)
+    setPage('subject')
     setSel(s)
     setJob(null)
     setChat(null)
@@ -132,36 +141,46 @@ export default function App() {
     setNote(null)
   }
   const onRail = () => {
-    if (full || canvasPage) {
+    if (full || page !== 'subject') {
       closeFull()
-      setCanvasPage(false)
+      setPage('subject')
       setPanelOpen(true)
     } else setPanelOpen(!panel)
   }
+  const go = (p: Page) => {
+    closeFull()
+    setPage(p)
+  }
+  /** 대시보드·캘린더에서 과목(과 그 메뉴)으로 */
+  const openSubject = (id: number, t?: Tab) => {
+    select(id)
+    if (t) setTabs((m) => ({ ...m, [id]: t }))
+  }
+  const onSubjectPage = page === 'subject' && !full
   const rail = (on: boolean) =>
     `flex w-12 flex-col items-center gap-1 rounded-md py-2 text-[11px] transition-colors ${on ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`
   return (
     <div className="flex h-dvh">
-      {/* 아이콘 줄 (RustRover·Canvas 왼쪽 막대처럼). 지금은 과목 하나, Canvas 연결 등은 여기에 더한다 */}
+      {/* 아이콘 줄 (RustRover·Canvas 왼쪽 막대처럼) */}
       <nav aria-label="앱" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-surface py-3">
-        <button aria-pressed={panel && !full && !canvasPage} aria-label="과목 목록" className={rail(panel && !full && !canvasPage)} onClick={onRail}>
+        <button aria-pressed={page === 'dashboard' && !full} className={rail(page === 'dashboard' && !full)} onClick={() => go('dashboard')}>
+          <LayoutDashboard className="size-5" strokeWidth={1.75} />
+          대시보드
+        </button>
+        <button aria-pressed={onSubjectPage} aria-label="과목 (다시 누르면 과목 목록 접기)" className={rail(onSubjectPage)} onClick={onRail}>
           <Library className="size-5" strokeWidth={1.75} />
           과목
         </button>
-        <button
-          aria-pressed={canvasPage}
-          aria-label="Canvas 연결"
-          className={rail(canvasPage)}
-          onClick={() => {
-            closeFull()
-            setCanvasPage(!canvasPage)
-          }}
-        >
+        <button aria-pressed={page === 'calendar' && !full} className={rail(page === 'calendar' && !full)} onClick={() => go('calendar')}>
+          <CalendarDays className="size-5" strokeWidth={1.75} />
+          캘린더
+        </button>
+        <button aria-pressed={page === 'canvas' && !full} aria-label="Canvas 연결" className={rail(page === 'canvas' && !full)} onClick={() => go('canvas')}>
           <School className="size-5" strokeWidth={1.75} />
           Canvas
         </button>
       </nav>
-      {panel && !full && !canvasPage && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
+      {panel && onSubjectPage && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} onCollapse={() => setPanelOpen(false)} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (
@@ -180,8 +199,19 @@ export default function App() {
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-auto">
-          {canvasPage ? (
+          {page === 'canvas' && !full ? (
             <CanvasSettings subjects={subjects} onImported={load} />
+          ) : page === 'dashboard' && !full ? (
+            <Dashboard
+              subjects={subjects}
+              onOpen={openSubject}
+              onReview={(id) => {
+                select(id)
+                setReview(true)
+              }}
+            />
+          ) : page === 'calendar' && !full ? (
+            <Calendar subjects={subjects} onOpen={openSubject} />
           ) : note != null && subject ? (
             <NoteView key={note} id={note} subjectName={subject.name} onBack={() => setNote(null)} />
           ) : quiz && subject ? (

@@ -16,7 +16,7 @@ import { Exams } from './Exams'
 import { Notes } from './Notes'
 import { Progress as ProgressTab } from './Progress'
 import { Quizzes, type QuizSource } from './Quizzes'
-import { SubjectHome } from './SubjectHome'
+import { ChatsTab, SubjectHome } from './SubjectHome'
 
 type SortKey = 'no' | 'title' | 'duration' | 'date'
 
@@ -90,15 +90,22 @@ type Props = {
   onNote: (id: number) => void
 }
 
-export type Tab = 'home' | 'sessions' | 'cards' | 'quiz' | 'notes' | 'exams' | 'progress' | 'canvas'
-const BASE_TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz', 'notes', 'exams', 'progress']
+export type Tab = 'home' | 'sessions' | 'notes' | 'chats' | 'cards' | 'quiz' | 'exams' | 'progress' | 'canvas'
+/** 과목 메뉴 묶음 (Canvas는 연결된 과목만) */
+const GROUPS: { label: string; tabs: Tab[] }[] = [
+  { label: '공부', tabs: ['home', 'sessions', 'notes', 'chats'] },
+  { label: '연습', tabs: ['cards', 'quiz', 'exams'] },
+  { label: '기록', tabs: ['progress'] },
+  { label: '연결', tabs: ['canvas'] },
+]
 const NAV = 'lecnote.subjectNav'
-const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도', canvas: 'Canvas' }
+const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도', canvas: 'Canvas', chats: '학습 대화' }
 
 export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onExamReview, onQuiz, onNote }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
   // Canvas 메뉴는 Canvas 과목과 연결된 과목에만
-  const TABS: Tab[] = subject?.canvas_course != null ? [...BASE_TABS, 'canvas'] : BASE_TABS
+  const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => t !== 'canvas' || subject?.canvas_course != null) })).filter((g) => g.tabs.length)
+  const TABS: Tab[] = groups.flatMap((g) => g.tabs)
   const tab: Tab = subject ? (TABS.includes(tab0) ? tab0 : 'home') : 'sessions'
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<[SortKey, 1 | -1]>(['no', -1])
@@ -188,19 +195,27 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
             setTimeout(() => document.getElementById(`tab-${next}`)?.focus())
           }}
         >
-          {TABS.map((t) => (
-            <button
-              key={t}
-              id={`tab-${t}`}
-              role="tab"
-              aria-selected={tab === t}
-              aria-controls={`panel-${t}`}
-              tabIndex={tab === t ? 0 : -1}
-              className={`flex h-8 items-center rounded-md border-l-2 px-2 text-left transition-colors ${tab === t ? 'border-primary bg-muted text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`}
-              onClick={() => setTab(t)}
-            >
-              {TAB_NAME[t]}
-            </button>
+          {groups.map((g, gi) => (
+            <div key={g.label} className={`flex flex-col gap-1 ${gi ? 'mt-4' : ''}`}>
+              {/* 묶음 이름: 탭이 아니므로 화면 읽기에서는 건너뛴다 */}
+              <span aria-hidden className="px-2 pb-1 text-xs text-muted-foreground">
+                {g.label}
+              </span>
+              {g.tabs.map((t) => (
+                <button
+                  key={t}
+                  id={`tab-${t}`}
+                  role="tab"
+                  aria-selected={tab === t}
+                  aria-controls={`panel-${t}`}
+                  tabIndex={tab === t ? 0 : -1}
+                  className={`flex h-8 items-center rounded-md border-l-2 px-2 text-left transition-colors ${tab === t ? 'border-primary bg-muted text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`}
+                  onClick={() => setTab(t)}
+                >
+                  {TAB_NAME[t]}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
       )}
@@ -269,16 +284,14 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
           <SubjectHome
             subject={subject}
             onReview={onReview}
-            onCards={() => setTab('cards')}
+            onExams={() => setTab('exams')}
+            onCanvas={() => setTab('canvas')}
             onProgress={() => setTab('progress')}
             onQuiz={onQuiz}
             lectures={lectures}
-            chats={chats}
             onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
             onAddLecture={() => setAdding(true)}
             onAllLectures={() => setTab('sessions')}
-            onOpenChat={onOpenChat}
-            onNewChat={onNewChat}
           />
         </div>
       )}
@@ -298,6 +311,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {subject && tab === 'notes' && (
         <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes">
           <Notes subjectId={subject.id} onOpen={onNote} />
+        </div>
+      )}
+
+      {subject && tab === 'chats' && (
+        <div role="tabpanel" id="panel-chats" aria-labelledby="tab-chats">
+          <ChatsTab chats={chats} lectures={lectures} onOpenChat={onOpenChat} onNewChat={onNewChat} />
         </div>
       )}
 
