@@ -56,7 +56,7 @@ const quick = (lecture: boolean) =>
   [
     ['요약', lecture ? '이 회차 내용을 슬라이드 순서대로 요약해줘. 슬라이드 번호를 붙여서.' : '이 과목 내용을 회차별로 나눠 요약해줘. 회차와 슬라이드 번호를 붙여서.'],
     ['핵심 개념', '시험에 나올 만한 핵심 개념을 표로 정리해줘. 개념 | 설명 | 근거(회차·슬라이드).'],
-    ['예상 문제', '예상 문제 5개를 만들어줘. 정답과 근거(회차·슬라이드)는 맨 아래에 따로.'],
+    ['퀴즈 만들기', lecture ? '이 회차로 확인 퀴즈 5문항을 만들어 저장해줘.' : '이 과목 전체로 확인 퀴즈 8문항을 만들어 저장해줘.'],
     ['카드 만들기', lecture ? '이 회차 핵심을 암기 카드 10장으로 만들어 저장해줘.' : '이 과목 핵심을 암기 카드 15장으로 만들어 저장해줘.'],
   ] as const
 
@@ -507,7 +507,7 @@ const md: Components = {
 }
 
 /** Claude 답: 마크다운(표, 코드). 쓰는 중이면 마지막 블록 끝에 고정 커서 (CSS .md.streaming) */
-function Md({ text, streaming }: { text: string; streaming?: boolean }) {
+export function Md({ text, streaming }: { text: string; streaming?: boolean }) {
   return (
     <div className={`md break-keep ${streaming ? 'streaming' : ''}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={md}>

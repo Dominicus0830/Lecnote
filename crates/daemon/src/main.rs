@@ -4,6 +4,7 @@ mod api;
 mod cards;
 mod chat;
 mod pipeline;
+mod quiz;
 
 use axum::{
     Json, Router,
@@ -98,6 +99,10 @@ async fn main() {
         .route("/cards/{id}", patch(cards::edit).delete(cards::delete))
         .route("/cards/{id}/review", post(cards::review))
         .route("/cards/{id}/undo", post(cards::undo))
+        .route("/quizzes", get(quiz::list).post(quiz::add))
+        .route("/quizzes/wrong", get(quiz::wrong))
+        .route("/quizzes/{id}", get(quiz::get).delete(quiz::delete))
+        .route("/questions/{id}/attempt", post(quiz::attempt))
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .layer(middleware::from_fn_with_state(app.clone(), auth))

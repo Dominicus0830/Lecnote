@@ -171,6 +171,11 @@
   kbd {
     @apply font-mono text-[11px] leading-4 px-1 border rounded-sm text-muted-foreground;
   }
+  /* 코드는 쓴 글자 그대로: 합자면 != 가 ≠ 로 보여 코드 문항에서 헷갈린다 */
+  code, pre, kbd {
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+  }
 }
 
 /* Claude 답 마크다운: 문서처럼. 표는 1px 선, 코드는 mono + muted 배경 */

@@ -141,6 +141,36 @@ struct AddCards {
     cards: Vec<CardArg>,
 }
 
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+struct QuestionArg {
+    /// mcq(객관식) 또는 short(단답)
+    kind: String,
+    /// Bloom 수준: 기억/이해/적용/분석/평가/창조
+    level: Option<String>,
+    /// 문제 (마크다운, 코드는 ```cpp 블록)
+    stem: String,
+    /// 객관식 선지 (번호 없이 내용만)
+    #[serde(default)]
+    choices: Vec<String>,
+    /// mcq: 정답 선지 번호(1부터) / short: 모범 답안
+    answer: String,
+    /// 정답 이유 + 주요 오답이 틀린 이유 (마크다운)
+    explanation: String,
+    lecture_id: Option<i64>,
+    /// 근거 슬라이드 번호
+    slide_no: Option<i64>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct SaveQuiz {
+    /// 퀴즈 제목 (예: "05회차 반복문 확인 퀴즈")
+    title: String,
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+    /// 퀴즈가 다루는 회차 (선택)
+    lecture_id: Option<i64>,
+    questions: Vec<QuestionArg>,
+}
+
 impl Lecnote {
     fn new() -> Self {
         // daemon은 MCP 서버와 같은 폴더에 설치된다
@@ -181,6 +211,24 @@ impl Lecnote {
                 if ok { Ok(()) } else { deny() }
             }
         }
+    }
+
+    /// 카드·퀴즈를 저장할 과목 이름: 세션 범위가 정하고, 범위가 전체일 때만 인자를 쓴다
+    async fn target_subject(&self, arg: Option<String>) -> Result<String, String> {
+        let subject = match &self.scope {
+            Scope::Subject(s) => s.clone(),
+            Scope::Lecture(n) => {
+                let ls = self.lectures().await?;
+                ls.iter()
+                    .find(|l| l["id"] == *n)
+                    .and_then(|l| l["subject"].as_str())
+                    .map(str::to_string)
+                    .ok_or("이 강의는 과목이 없어 저장할 수 없습니다")?
+            }
+            Scope::All => arg.ok_or("subject(과목 이름)가 필요합니다")?,
+        };
+        self.check_subject(&subject).await?;
+        Ok(subject)
     }
 
     async fn check_subject(&self, subject: &str) -> Result<(), String> {
@@ -283,24 +331,10 @@ impl Lecnote {
 
     #[tool(description = "암기 카드 저장 (한 번에 최대 50장). 카드 하나에 사실 하나. 정의·용어는 cloze(front에 {{답}} 빈칸 하나), 이유·적용은 qa(front 질문, back 답). 글은 일반 문장, 코드만 백틱. 같은 앞면의 카드는 건너뛴다. 결과에 저장/중복/거절 수.")]
     async fn add_cards(&self, Parameters(mut a): Parameters<AddCards>) -> R {
-        let subject = match &self.scope {
-            Scope::Subject(s) => s.clone(),
-            Scope::Lecture(n) => {
-                let ls = match self.lectures().await {
-                    Ok(l) => l,
-                    Err(e) => return fail(e),
-                };
-                match ls.iter().find(|l| l["id"] == *n).and_then(|l| l["subject"].as_str()) {
-                    Some(s) => s.to_string(),
-                    None => return fail("이 강의는 과목이 없어 카드를 저장할 수 없습니다"),
-                }
-            }
-            Scope::All => match a.subject.take() {
-                Some(s) => s,
-                None => return fail("subject(과목 이름)가 필요합니다"),
-            },
+        let subject = match self.target_subject(a.subject.take()).await {
+            Ok(s) => s,
+            Err(e) => return fail(e),
         };
-        guard!(self.check_subject(&subject).await);
         for c in &mut a.cards {
             if let Scope::Lecture(n) = self.scope {
                 c.lecture_id.get_or_insert(n);
@@ -311,6 +345,30 @@ impl Lecnote {
         }
         let body = json!({ "subject": subject, "author": "claude", "cards": a.cards });
         match self.call(Method::POST, "/cards", Some(body)).await {
+            Ok(r) => ok(r.text().await.unwrap_or_default()),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "퀴즈 저장 (최대 30문항). 문항마다 kind mcq(choices 4개, answer = 정답 번호 1부터) 또는 short(answer = 모범 답안), level(기억/이해/적용/분석/평가/창조), stem(마크다운, 코드 블록 가능), explanation(정답 이유 + 주요 오답이 틀린 이유, 코드 문항은 추적 표), 근거 slide_no. \"모두 맞다\" 선지 금지. 저장 전에 정답을 다시 풀어 확인할 것.")]
+    async fn save_quiz(&self, Parameters(mut a): Parameters<SaveQuiz>) -> R {
+        let subject = match self.target_subject(a.subject.take()).await {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        if let Scope::Lecture(n) = self.scope {
+            a.lecture_id.get_or_insert(n);
+        }
+        if let Some(l) = a.lecture_id {
+            guard!(self.check(l).await);
+        }
+        for q in &a.questions {
+            if let Some(l) = q.lecture_id {
+                guard!(self.check(l).await);
+            }
+        }
+        let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "title": a.title, "author": "claude", "questions": a.questions });
+        match self.call(Method::POST, "/quizzes", Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }

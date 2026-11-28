@@ -155,3 +155,31 @@ export function watchChat(chat: number, on: (e: ChatEvent) => void): () => void 
   es.onmessage = (m) => on(JSON.parse(m.data) as ChatEvent)
   return () => es.close()
 }
+
+/** 퀴즈 목록 한 줄. attempted = 한 번이라도 푼 문항, correct = 마지막 풀이가 맞은 문항 */
+export type Quiz = {
+  id: number
+  lecture_id: number | null
+  lecture_no: number | null
+  title: string
+  author: 'user' | 'claude'
+  created_at: number
+  questions: number
+  attempted: number
+  correct: number
+}
+/** mcq의 answer는 정답 선지 번호(1부터), short는 모범 답안 */
+export type Question = {
+  id: number
+  quiz_id: number
+  kind: 'mcq' | 'short'
+  level: string | null
+  stem: string
+  choices: string[]
+  answer: string
+  explanation: string
+  lecture_id: number | null
+  lecture_no: number | null
+  slide_no: number | null
+  last_correct: boolean | null
+}

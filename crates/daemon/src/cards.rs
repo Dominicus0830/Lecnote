@@ -6,15 +6,15 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use lecnote_core::{Card, DbErrorCode, NewCard, OptionalExtension, unix_now};
+use lecnote_core::{Card, DbErrorCode, NewCard, OptionalExtension, Store, unix_now};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-type Res<T> = Result<T, (StatusCode, String)>;
-fn ise(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub type Res<T> = Result<T, (StatusCode, String)>;
+pub fn ise(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
-fn bad(m: impl Into<String>) -> (StatusCode, String) {
+pub fn bad(m: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, m.into())
 }
 
@@ -95,18 +95,29 @@ fn user() -> String {
     "user".into()
 }
 
+/// 과목 id 또는 이름 → id (MCP는 이름만 안다)
+pub fn resolve_subject(s: &Store, id: Option<i64>, name: Option<&str>) -> Res<i64> {
+    match (id, name) {
+        (Some(id), _) => s.subject_name(id).map_err(ise)?.map(|_| id),
+        (None, Some(name)) => s.conn.query_row("SELECT id FROM subjects WHERE name = ?1", [name], |x| x.get(0)).optional().map_err(ise)?,
+        _ => return Err(bad("subject_id 또는 subject가 필요합니다.")),
+    }
+    .ok_or((StatusCode::NOT_FOUND, "과목이 없습니다.".into()))
+}
+
+/// 회차가 그 과목 소속인지
+pub fn lecture_in(s: &Store, lecture: i64, subject: i64) -> Res<bool> {
+    let owner: Option<Option<i64>> = s.conn.query_row("SELECT subject_id FROM lectures WHERE id = ?1", [lecture], |x| x.get(0)).optional().map_err(ise)?;
+    Ok(owner == Some(Some(subject)))
+}
+
 pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Value>> {
     if r.cards.is_empty() || r.cards.len() > MAX_BATCH {
         return Err(bad(format!("카드는 한 번에 1~{MAX_BATCH}장")));
     }
     let author = if r.author == "claude" { "claude" } else { "user" };
     let s = app.store.lock().unwrap();
-    let subject: i64 = match (r.subject_id, r.subject.as_deref()) {
-        (Some(id), _) => s.subject_name(id).map_err(ise)?.map(|_| id),
-        (None, Some(name)) => s.conn.query_row("SELECT id FROM subjects WHERE name = ?1", [name], |x| x.get(0)).optional().map_err(ise)?,
-        _ => return Err(bad("subject_id 또는 subject가 필요합니다")),
-    }
-    .ok_or((StatusCode::NOT_FOUND, "과목 없음".into()))?;
+    let subject = resolve_subject(&s, r.subject_id, r.subject.as_deref())?;
     let mut ok = Vec::new();
     let mut invalid = Vec::new();
     for (i, c) in r.cards.into_iter().enumerate() {
@@ -114,12 +125,11 @@ pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Valu
             invalid.push(json!({ "index": i, "reason": e }));
             continue;
         }
-        if let Some(l) = c.lecture_id {
-            let owner: Option<Option<i64>> = s.conn.query_row("SELECT subject_id FROM lectures WHERE id = ?1", [l], |x| x.get(0)).optional().map_err(ise)?;
-            if owner != Some(Some(subject)) {
-                invalid.push(json!({ "index": i, "reason": format!("회차 {l}는 이 과목 회차가 아닙니다") }));
-                continue;
-            }
+        if let Some(l) = c.lecture_id
+            && !lecture_in(&s, l, subject)?
+        {
+            invalid.push(json!({ "index": i, "reason": format!("회차 {l}는 이 과목 회차가 아닙니다.") }));
+            continue;
         }
         ok.push(NewCard { kind: c.kind, front: c.front, back: c.back, lecture_id: c.lecture_id, slide_no: c.slide_no.filter(|_| c.lecture_id.is_some()) });
     }

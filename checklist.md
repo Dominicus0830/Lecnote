@@ -141,3 +141,15 @@
   - 낮음: 글자 크기 text-lg/text-read, 2px 간격 제거, 빈칸 sr-only, 종류 토글 aria-pressed, 추가 뒤 앞면 포커스, 아이콘 툴팁, 서버 문장 화면 용어·마침표, 마친 카드 수, 빈 복습 문구, 창 포커스 때 갱신, "전체 카드 N장", 복습 시작 버튼 모양 통일, 답 40자 넘으면 안내
   - 안 함(보류): 카드에서 근거 슬라이드로 이동
 - [x] 평가 되돌리기: reviews.prev(평가 전 due·S·D·last_review·lapse JSON), POST /cards/{id}/undo, 복습 화면 "되돌리기 Z" (마지막 1번, 테스트·브라우저 확인)
+
+## M11 퀴즈 (학습 도구 전환 ⑤)
+- [x] core: quizzes / questions(mcq 선지 JSON, 정답 번호 1부터 | short 모범 답안, Bloom 수준, 해설, 근거 슬라이드) / attempts, 한 트랜잭션 저장, 마지막 풀이 기준 틀린 문항 (테스트)
+- [x] daemon quiz.rs: /quizzes 목록·저장, /quizzes/wrong, /quizzes/{id} 문항·삭제, /questions/{id}/attempt. 문항 검사(선지 2~5개·중복·"모두 맞다" 금지·해설 필수·정답 번호 범위) (테스트). cards와 과목·회차 확인 함수 공유
+- [x] MCP save_quiz (과목은 세션 범위, add_cards와 target_subject 공유), 대화 안내문에 퀴즈 규칙(연구 C.2·G.3 요약), 빠른 명령 "예상 문제" → "퀴즈 만들기"
+- [x] app: 퀴즈 탭(목록, 마지막 결과, 삭제 확인, 틀린 문항 N개 다시 풀기), 풀이 화면(한 문항씩, 1~4 고르기·Enter 확인·Enter 다음, 정답 ✓/고른 오답 ✕, 해설 마크다운, 단답은 모범 답안 보고 스스로 채점, 결과 + 틀린 문항 다시 풀기)
+- [x] 코드 글꼴 합자 끔 (!= 가 ≠ 로 보이던 것)
+- [x] Claude E2E: 회차 대화 "퀴즈 5문항" → get_outline/get_slides/save_quiz 45초. 브라우저에서 5문항 풀기, 틀린 문항 다시 풀기
+- [x] 대화 답에 정답 위치를 적어 버림 → 안내문에 "정답·해설은 채팅에 쓰지 않는다"
+- [ ] 단답 문항 화면 확인 (이번 퀴즈가 모두 객관식), Tauri 창 확인
+- [ ] 오답을 다음 퀴즈 생성에 넘기기(weak_items), 정답률로 난이도 다시 매기기(C.3), 기출 스타일
+- [ ] unslop 검수

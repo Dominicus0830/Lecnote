@@ -102,6 +102,18 @@ CREATE TABLE IF NOT EXISTS cards (
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE, rating INTEGER NOT NULL,
   at INTEGER NOT NULL, elapsed INTEGER NOT NULL, stability REAL NOT NULL, difficulty REAL NOT NULL, prev TEXT);
+-- 퀴즈: Claude가 만든 문항 묶음. kind mcq(choices JSON, answer = 정답 번호 1부터) | short(answer = 모범 답안, 스스로 채점)
+CREATE TABLE IF NOT EXISTS quizzes (
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, title TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY, quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
+  kind TEXT NOT NULL, level TEXT, stem TEXT NOT NULL, choices TEXT, answer TEXT NOT NULL, explanation TEXT NOT NULL,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER);
+-- 풀이 기록. 문항의 마지막 기록이 틀림이면 \"틀린 문항\"
+CREATE TABLE IF NOT EXISTS attempts (
+  id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL, correct INTEGER NOT NULL, response TEXT);
 ";
 
 pub struct Store {
@@ -254,6 +266,71 @@ fn card_row(r: &rusqlite::Row) -> rusqlite::Result<Card> {
         reps: r.get(12)?,
         lapses: r.get(13)?,
         last_review: r.get(14)?,
+    })
+}
+
+pub struct NewQuestion {
+    pub kind: String,
+    pub level: Option<String>,
+    pub stem: String,
+    pub choices: Vec<String>,
+    pub answer: String,
+    pub explanation: String,
+    pub lecture_id: Option<i64>,
+    pub slide_no: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuizInfo {
+    pub id: i64,
+    pub lecture_id: Option<i64>,
+    pub lecture_no: Option<i64>,
+    pub title: String,
+    pub author: String,
+    pub created_at: i64,
+    pub questions: i64,
+    /// 한 번이라도 푼 문항 수 / 마지막 풀이가 맞은 문항 수
+    pub attempted: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Question {
+    pub id: i64,
+    pub quiz_id: i64,
+    pub kind: String,
+    pub level: Option<String>,
+    pub stem: String,
+    pub choices: Vec<String>,
+    pub answer: String,
+    pub explanation: String,
+    pub lecture_id: Option<i64>,
+    pub lecture_no: Option<i64>,
+    pub slide_no: Option<i64>,
+    /// 마지막 풀이 결과 (안 풀었으면 None)
+    pub last_correct: Option<bool>,
+}
+
+/// 문항 + 마지막 풀이 결과
+const QUESTION_COLS: &str = "SELECT q.id, q.quiz_id, q.kind, q.level, q.stem, q.choices, q.answer, q.explanation, q.lecture_id, l.no, q.slide_no,
+    (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1)
+    FROM questions q LEFT JOIN lectures l ON l.id = q.lecture_id";
+
+fn question_row(r: &rusqlite::Row) -> rusqlite::Result<Question> {
+    let choices: Option<String> = r.get(5)?;
+    Ok(Question {
+        id: r.get(0)?,
+        quiz_id: r.get(1)?,
+        kind: r.get(2)?,
+        level: r.get(3)?,
+        stem: r.get(4)?,
+        choices: choices.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default(),
+        answer: r.get(6)?,
+        explanation: r.get(7)?,
+        lecture_id: r.get(8)?,
+        lecture_no: r.get(9)?,
+        slide_no: r.get(10)?,
+        last_correct: r.get(11)?,
     })
 }
 
@@ -506,6 +583,86 @@ impl Store {
         )?;
         self.conn.execute("DELETE FROM reviews WHERE id = ?1", [rid])?;
         Ok(true)
+    }
+
+    /// 퀴즈 하나와 문항들을 한 번에 저장 (중간에 실패하면 아무것도 안 남는다)
+    pub fn add_quiz(&mut self, subject: i64, lecture: Option<i64>, title: &str, author: &str, qs: &[NewQuestion]) -> rusqlite::Result<i64> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO quizzes (subject_id, lecture_id, title, author, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![subject, lecture, title.trim(), author, unix_now()],
+        )?;
+        let id = tx.last_insert_rowid();
+        for (i, q) in qs.iter().enumerate() {
+            let choices = (q.kind == "mcq").then(|| serde_json::to_string(&q.choices).unwrap_or_default());
+            tx.execute(
+                "INSERT INTO questions (quiz_id, idx, kind, level, stem, choices, answer, explanation, lecture_id, slide_no)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![id, i as i64, q.kind, q.level, q.stem.trim(), choices, q.answer.trim(), q.explanation.trim(), q.lecture_id.or(lecture), q.slide_no],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// 과목의 퀴즈 (최근 먼저) + 문항 수, 푼 문항 수, 마지막에 맞은 문항 수
+    pub fn quizzes(&self, subject: i64) -> rusqlite::Result<Vec<QuizInfo>> {
+        self.conn
+            .prepare(
+                "SELECT z.id, z.lecture_id, l.no, z.title, z.author, z.created_at,
+                   (SELECT COUNT(*) FROM questions q WHERE q.quiz_id = z.id),
+                   (SELECT COUNT(DISTINCT q.id) FROM questions q JOIN attempts a ON a.question_id = q.id WHERE q.quiz_id = z.id),
+                   (SELECT COUNT(*) FROM questions q WHERE q.quiz_id = z.id
+                      AND (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1) = 1)
+                 FROM quizzes z LEFT JOIN lectures l ON l.id = z.lecture_id WHERE z.subject_id = ?1 ORDER BY z.id DESC",
+            )?
+            .query_map([subject], |r| {
+                Ok(QuizInfo {
+                    id: r.get(0)?,
+                    lecture_id: r.get(1)?,
+                    lecture_no: r.get(2)?,
+                    title: r.get(3)?,
+                    author: r.get(4)?,
+                    created_at: r.get(5)?,
+                    questions: r.get(6)?,
+                    attempted: r.get(7)?,
+                    correct: r.get(8)?,
+                })
+            })?
+            .collect()
+    }
+
+    pub fn quiz_subject(&self, quiz: i64) -> rusqlite::Result<Option<i64>> {
+        self.conn.query_row("SELECT subject_id FROM quizzes WHERE id = ?1", [quiz], |r| r.get(0)).optional()
+    }
+
+    pub fn questions(&self, quiz: i64) -> rusqlite::Result<Vec<Question>> {
+        self.conn.prepare(&format!("{QUESTION_COLS} WHERE q.quiz_id = ?1 ORDER BY q.idx"))?.query_map([quiz], question_row)?.collect()
+    }
+
+    /// 과목에서 마지막 풀이가 틀린 문항들 (퀴즈 순서대로)
+    pub fn wrong_questions(&self, subject: i64) -> rusqlite::Result<Vec<Question>> {
+        self.conn
+            .prepare(&format!(
+                "{QUESTION_COLS} JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1
+                 AND (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1) = 0
+                 ORDER BY q.quiz_id, q.idx"
+            ))?
+            .query_map([subject], question_row)?
+            .collect()
+    }
+
+    /// 풀이 기록. 없는 문항이면 false
+    pub fn add_attempt(&self, question: i64, correct: bool, response: &str) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO attempts (question_id, at, correct, response) SELECT id, ?2, ?3, ?4 FROM questions WHERE id = ?1",
+            params![question, unix_now(), correct, response],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_quiz(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM quizzes WHERE id = ?1", [id]).map(|_| ())
     }
 
     /// 회차의 발화 전부 (슬라이드 없는 음성 회차의 리더용)
@@ -913,6 +1070,40 @@ mod tests {
         let c = s.card(id).unwrap().unwrap();
         assert_eq!((c.reps, c.stability, c.last_review), (0, None, None), "새 카드로 돌아감");
         assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM reviews", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn quiz_attempts_and_wrong_questions() {
+        let mut s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let lec = s.upsert_lecture("5주차", "a", "h", "video").unwrap();
+        let q = |kind: &str, answer: &str| NewQuestion {
+            kind: kind.into(),
+            level: Some("적용".into()),
+            stem: "출력은?".into(),
+            choices: if kind == "mcq" { vec!["1".into(), "2".into(), "3".into(), "4".into()] } else { vec![] },
+            answer: answer.into(),
+            explanation: "해설".into(),
+            lecture_id: None,
+            slide_no: Some(3),
+        };
+        let z = s.add_quiz(subj, Some(lec), "5주차 퀴즈", "claude", &[q("mcq", "2"), q("short", "i는 3")]).unwrap();
+        let qs = s.questions(z).unwrap();
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].choices.len(), 4);
+        assert!(qs[1].choices.is_empty());
+        assert_eq!(qs[0].lecture_id, Some(lec), "문항 회차는 퀴즈 회차를 따름");
+        assert!(s.add_attempt(qs[0].id, false, "1").unwrap());
+        assert!(s.add_attempt(qs[1].id, true, "3").unwrap());
+        assert!(!s.add_attempt(9999, true, "").unwrap());
+        let info = &s.quizzes(subj).unwrap()[0];
+        assert_eq!((info.questions, info.attempted, info.correct), (2, 2, 1));
+        assert_eq!(s.wrong_questions(subj).unwrap().iter().map(|q| q.id).collect::<Vec<_>>(), [qs[0].id]);
+        s.add_attempt(qs[0].id, true, "2").unwrap();
+        assert!(s.wrong_questions(subj).unwrap().is_empty(), "다시 맞히면 틀린 문항에서 빠짐");
+        assert_eq!(s.questions(z).unwrap()[0].last_correct, Some(true));
+        s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
+        assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM attempts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]
