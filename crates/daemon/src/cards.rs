@@ -163,6 +163,15 @@ pub async fn review(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<R
     Ok(Json(json!({ "due": due })))
 }
 
+/// 마지막 평가 되돌리기 (복습 화면에서 잘못 누른 평가)
+pub async fn undo(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    if app.store.lock().unwrap().undo_review(id).map_err(ise)? {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        Err((StatusCode::CONFLICT, "되돌릴 평가가 없습니다.".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate;

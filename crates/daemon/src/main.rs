@@ -97,6 +97,7 @@ async fn main() {
         .route("/cards", get(cards::list).post(cards::add))
         .route("/cards/{id}", patch(cards::edit).delete(cards::delete))
         .route("/cards/{id}/review", post(cards::review))
+        .route("/cards/{id}/undo", post(cards::undo))
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .layer(middleware::from_fn_with_state(app.clone(), auth))

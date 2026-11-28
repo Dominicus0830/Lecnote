@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS cards (
 -- 복습 기록 (나중에 진도 화면·가중치 조정에 쓴다)
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE, rating INTEGER NOT NULL,
-  at INTEGER NOT NULL, elapsed INTEGER NOT NULL, stability REAL NOT NULL, difficulty REAL NOT NULL);
+  at INTEGER NOT NULL, elapsed INTEGER NOT NULL, stability REAL NOT NULL, difficulty REAL NOT NULL, prev TEXT);
 ";
 
 pub struct Store {
@@ -314,7 +314,7 @@ impl Store {
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
             [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
-             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER")]
+             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT")]
         {
             let has: bool = conn.query_row(
                 &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -482,11 +482,30 @@ impl Store {
              WHERE id = ?1",
             params![id, due, m.stability, m.difficulty, lapse as i64, now],
         )?;
+        // 되돌리기용 평가 전 상태
+        let prev = serde_json::json!({ "due": c.due, "stability": c.stability, "difficulty": c.difficulty, "last_review": c.last_review, "lapse": lapse });
         self.conn.execute(
-            "INSERT INTO reviews (card_id, rating, at, elapsed, stability, difficulty) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, rating, now, elapsed, m.stability, m.difficulty],
+            "INSERT INTO reviews (card_id, rating, at, elapsed, stability, difficulty, prev) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, rating, now, elapsed, m.stability, m.difficulty, prev.to_string()],
         )?;
         Ok(Some(due))
+    }
+
+    /// 카드의 마지막 평가를 되돌린다 (평가 전 상태로, 기록도 지움). 되돌릴 기록이 없으면 false
+    pub fn undo_review(&self, id: i64) -> rusqlite::Result<bool> {
+        let row: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row("SELECT id, prev FROM reviews WHERE card_id = ?1 ORDER BY id DESC LIMIT 1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        // prev가 없는 예전 기록은 되돌릴 수 없다
+        let Some((rid, Some(prev))) = row else { return Ok(false) };
+        let Ok(p) = serde_json::from_str::<serde_json::Value>(&prev) else { return Ok(false) };
+        self.conn.execute(
+            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, last_review = ?5, reps = reps - 1, lapses = lapses - ?6 WHERE id = ?1",
+            params![id, p["due"].as_i64(), p["stability"].as_f64(), p["difficulty"].as_f64(), p["last_review"].as_i64(), p["lapse"].as_bool().unwrap_or(false) as i64],
+        )?;
+        self.conn.execute("DELETE FROM reviews WHERE id = ?1", [rid])?;
+        Ok(true)
     }
 
     /// 회차의 발화 전부 (슬라이드 없는 음성 회차의 리더용)
@@ -873,6 +892,26 @@ mod tests {
         assert!(c.preview(now + 600)[0] == fsrs::RELEARN_SECS);
         assert!(s.edit_card(ids[1], "포인터란?", "").is_err(), "고칠 때도 중복 금지");
         s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
+        assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM reviews", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn undo_restores_card_before_last_review() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let id = s.add_cards(subj, "user", &[NewCard { kind: "qa".into(), front: "q".into(), back: "a".into(), lecture_id: None, slide_no: None }]).unwrap()[0];
+        assert!(!s.undo_review(id).unwrap(), "평가가 없으면 되돌릴 것 없음");
+        let now = unix_now();
+        s.review_card(id, 3, now).unwrap();
+        let after_first = s.card(id).unwrap().unwrap();
+        s.review_card(id, 1, now + 4 * 86_400).unwrap();
+        assert_eq!(s.card(id).unwrap().unwrap().lapses, 1);
+        assert!(s.undo_review(id).unwrap());
+        let c = s.card(id).unwrap().unwrap();
+        assert_eq!((c.due, c.stability, c.difficulty, c.last_review, c.reps, c.lapses), (after_first.due, after_first.stability, after_first.difficulty, after_first.last_review, 1, 0));
+        assert!(s.undo_review(id).unwrap());
+        let c = s.card(id).unwrap().unwrap();
+        assert_eq!((c.reps, c.stability, c.last_review), (0, None, None), "새 카드로 돌아감");
         assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM reviews", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 

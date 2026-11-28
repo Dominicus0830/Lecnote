@@ -1,4 +1,4 @@
-// 복습 화면: 오늘 복습할 카드를 한 장씩. Space로 답 보기, 1~4로 평가(다시/어려움/알맞음/쉬움), Esc로 나가기. "다시" 카드는 10분 뒤에 다시 나온다
+// 복습 화면: 오늘 복습할 카드를 한 장씩. Space로 답 보기, 1~4로 평가(다시/어려움/알맞음/쉬움), Z로 마지막 평가 되돌리기, Esc로 나가기. "다시" 카드는 10분 뒤에 다시 나온다
 import { useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,8 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now() / 1000)
+  /** 방금 평가한 카드 (한 번만 되돌릴 수 있다) */
+  const [undoable, setUndoable] = useState<number | null>(null)
 
   const load = (prev: number | null) =>
     getJson<Card[]>(`/cards?subject=${subjectId}&due=1`).then(
@@ -62,9 +64,31 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
       .then(
         () => {
           setRated((s) => new Set(s).add(card.id))
+          setUndoable(card.id)
           return load(card.id)
         },
         (e) => setError(`평가를 저장하지 못했습니다. ${errText(e)}`),
+      )
+      .finally(() => setPending(false))
+  }
+
+  /** 마지막 평가를 되돌리고 그 카드를 다시 앞면부터 */
+  const undo = () => {
+    if (undoable == null || pending) return
+    const id = undoable
+    setPending(true)
+    postJson(`/cards/${id}/undo`, {})
+      .then(() => getJson<Card[]>(`/cards?subject=${subjectId}&due=1`))
+      .then(
+        (l) => {
+          setList(l)
+          setNow(Date.now() / 1000)
+          setCard(l.find((c) => c.id === id) ?? null)
+          setShown(false)
+          setUndoable(null)
+          setError(null)
+        },
+        (e) => setError(`되돌리지 못했습니다. ${errText(e)}`),
       )
       .finally(() => setPending(false))
   }
@@ -75,6 +99,7 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
       // 포커스된 버튼의 Space/Enter는 그 버튼이 처리한다 (돌아가기를 누르려다 답이 열리지 않게)
       if (e.target instanceof HTMLButtonElement && (e.code === 'Space' || e.key === 'Enter')) return
       if (e.key === 'Escape') onBack()
+      else if (e.code === 'KeyZ') undo()
       else if ((e.code === 'Space' || e.key === 'Enter') && !shown && card) {
         e.preventDefault()
         setShown(true)
@@ -93,8 +118,13 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
         </Button>
         <span className="text-muted-foreground">{subjectName}</span>
         <h1 className="text-lg font-semibold">복습</h1>
+        {undoable != null && (
+          <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" disabled={pending} onClick={undo}>
+            되돌리기 <kbd>Z</kbd>
+          </Button>
+        )}
         {list && (
-          <span className="ml-auto text-xs text-muted-foreground">
+          <span className={`text-xs text-muted-foreground ${undoable == null ? 'ml-auto' : ''}`}>
             마친 카드 <span className="font-mono">{finished}</span> · 남은 카드 <span className="font-mono">{list.length}</span>
           </span>
         )}
