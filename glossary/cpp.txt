@@ -1,0 +1,87 @@
+# C++ 프로그래밍 입문 용어집 (한 줄에 하나, # 주석). 과목마다 파일 하나: glossary/<과목>.txt
+# M2 실측: initial_prompt로 쓰면 CER 8.33% → 11.16%로 나빠짐 (받아쓰기 스타일이 흔들림). 기본은 프롬프트에 넣지 않는다.
+# 로컬 용어 치환(PROMPT 13.2)과 Claude 교정 참고용으로는 쓴다.
+compiler
+preprocessor
+header file
+source code
+debugging
+syntax error
+runtime error
+algorithm
+flowchart
+pseudocode
+comment
+identifier
+keyword
+literal
+constant
+operator
+operand
+precedence
+increment
+decrement
+modulus
+array
+pointer
+reference
+function
+parameter
+argument
+overloading
+class
+object
+struct
+string
+char
+double
+float
+long
+unsigned
+const
+static
+void
+nullptr
+vector
+iterator
+switch
+case
+break
+continue
+do while
+for loop
+while loop
+nested loop
+if else
+else if
+statement
+expression
+boolean expression
+relational operator
+logical operator
+equality operator
+assignment
+initialization
+declaration
+variable
+data type
+integer
+bool
+true
+false
+typecasting
+implicit conversion
+indentation
+coding style
+readability
+return
+main
+int main
+iostream
+include
+namespace std
+std::cout
+std::cin
+cin
+cout
+endl

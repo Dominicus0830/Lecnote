@@ -1,53 +1,60 @@
-// M1 벤치: 미디어 파일을 ffmpeg pipe로 디코딩해 인식하고 1분당 처리 시간을 출력
+// STT 벤치: 미디어를 ffmpeg pipe로 디코딩해 인식하고 속도와 저신뢰 단어 목록을 출력
 // 실행: cargo run -p lecnote-stt --release --example bench -- <model.bin> <media> [시작초 길이초]
+// 환경변수: LECNOTE_BEAM(기본 5), LECNOTE_GLOSSARY(용어집 .txt), LECNOTE_LOWP(저신뢰 기준, 기본 0.5)
 
-use std::{path::Path, process::{Command, Stdio}, time::Instant};
+use std::{path::Path, time::Instant};
+
+fn env<T: std::str::FromStr>(k: &str, d: T) -> T {
+    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (model, media) = (&args[1], &args[2]);
+    let range = match args.as_slice() {
+        [_, _, _, ss, t, ..] => Some((ss.parse().unwrap(), t.parse().unwrap())),
+        _ => None,
+    };
+    let (beam, lowp): (i32, f32) = (env("LECNOTE_BEAM", 5), env("LECNOTE_LOWP", 0.5));
+    let prompt = std::env::var("LECNOTE_GLOSSARY")
+        .ok()
+        .map(|p| lecnote_stt::glossary_prompt(&std::fs::read_to_string(p).expect("용어집 읽기 실패")));
 
     for d in whisper_rs::vulkan::list_devices() {
         eprintln!("[vk] #{} {} vram {}/{} MiB", d.id, d.name, d.vram.free >> 20, d.vram.total >> 20);
     }
 
     let t = Instant::now();
-    // wav 파일을 만들지 않고 stdout pipe로 PCM만 받는다.
-    let mut ff = Command::new("ffmpeg");
-    ff.args(["-v", "error"]);
-    if let [_, _, _, ss, t, ..] = args.as_slice() {
-        ff.args(["-ss", ss, "-t", t]); // -i 앞의 -ss는 빠른 seek
-    }
-    let out = ff
-        .args(["-i", media, "-vn", "-f", "f32le", "-ar", "16000", "-ac", "1", "pipe:1"])
-        .stdout(Stdio::piped())
-        .output()
-        .expect("ffmpeg 실행 실패");
-    assert!(out.status.success(), "ffmpeg 오류: {}", String::from_utf8_lossy(&out.stderr));
-    let pcm = lecnote_stt::pcm_from_f32le(&out.stdout);
+    let pcm = lecnote_stt::decode_pcm(Path::new(media), range).expect("디코딩 실패");
     let audio_min = pcm.len() as f64 / 16000.0 / 60.0;
-    eprintln!("[decode] {:.1}분 오디오, {:.2}s", audio_min, t.elapsed().as_secs_f64());
+    eprintln!("[decode] {:.1}분 오디오, {:.2}s (pipe, 파일 저장 없음)", audio_min, t.elapsed().as_secs_f64());
 
     let t = Instant::now();
     let stt = lecnote_stt::Stt::load(Path::new(model), 0).expect("모델 로드 실패");
     eprintln!("[load] {:.2}s", t.elapsed().as_secs_f64());
 
+    eprintln!("[beam] {beam} [glossary] {}", prompt.as_deref().map_or("없음".into(), |p| format!("{}자", p.chars().count())));
     let t = Instant::now();
-    // 빔 크기 실험용. 기본 5 (whisper.cpp 기본값)
-    let beam: i32 = std::env::var("LECNOTE_BEAM").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
-    eprintln!("[beam] {beam}");
     let segs = stt
-        .transcribe(&pcm, "ko", beam, None, |p| eprint!("\r[stt] {p:3}%"))
+        .transcribe(&pcm, "ko", beam, prompt.as_deref(), |p| eprint!("\r[stt] {p:3}%"))
         .expect("인식 실패");
     let secs = t.elapsed().as_secs_f64();
     eprintln!();
 
-    // 전체 출력: 모델 A/B 비교와 정답 작성용 기준선
+    // stdout: cer 예제와 정답지가 읽는 형식 [시작ms - 끝ms] 본문
+    let off = range.map_or(0.0, |r| r.0);
+    let (mut n_words, mut n_low) = (0, 0);
     for s in &segs {
         println!("[{:>7} - {:>7}] {}", s.start_ms, s.end_ms, s.text);
+        n_words += s.words.len();
+        for w in s.words.iter().filter(|w| w.p < lowp) {
+            n_low += 1;
+            let at = off + s.start_ms as f64 / 1000.0;
+            eprintln!("[low] {:02}:{:02} {:.2} {}  | {}", at as i64 / 60, at as i64 % 60, w.p, w.text, s.marked(lowp));
+        }
     }
     eprintln!(
-        "[result] 세그먼트 {}개, 인식 {:.1}s, 오디오 1분당 {:.2}s, 1시간 환산 {:.1}분",
+        "[result] 세그먼트 {}개, 단어 {n_words}, 저신뢰(<{lowp}) {n_low}, 인식 {:.1}s, 오디오 1분당 {:.2}s, 1시간 환산 {:.1}분",
         segs.len(), secs, secs / audio_min, secs / audio_min // 1분당 초 × 60분 ÷ 60 = 1시간당 분
     );
 }
