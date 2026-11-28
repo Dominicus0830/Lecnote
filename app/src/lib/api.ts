@@ -39,7 +39,24 @@ export type Lecture = {
   no: number | null
 }
 
-export type Subject = { id: number; name: string; lectures: number; created_at: string }
+export type Subject = { id: number; name: string; lectures: number; created_at: string; cards: number; due: number }
+/** 시각은 유닉스 초. preview = 다시/어려움/알맞음/쉬움 다음 간격(초), 복습 목록에만 */
+export type Card = {
+  id: number
+  subject_id: number
+  lecture_id: number | null
+  lecture_no: number | null
+  slide_no: number | null
+  kind: 'qa' | 'cloze'
+  front: string
+  back: string
+  author: 'user' | 'claude'
+  due: number
+  reps: number
+  lapses: number
+  last_review: number | null
+  preview?: [number, number, number, number]
+}
 
 export type JobEvent = {
   job: number

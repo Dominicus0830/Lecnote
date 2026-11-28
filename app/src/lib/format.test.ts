@@ -1,7 +1,31 @@
 // when() 자가 점검: node --test src/lib/format.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { when } from './format.ts'
+import { clozeParts, dueLabel, span, when } from './format.ts'
+
+test('복습 간격 표기', () => {
+  assert.equal(span(600), '10분')
+  assert.equal(span(3 * 86400), '3일')
+  assert.equal(span(90 * 86400), '3개월')
+  assert.equal(span(365 * 86400), '1년')
+})
+
+test('다음 복습: 현지 날짜 기준 오늘/내일/N일 뒤', () => {
+  const now = new Date(2026, 10, 28, 23, 0)
+  const at = (d: number, h: number) => new Date(2026, 10, d, h).getTime() / 1000
+  assert.equal(dueLabel(at(28, 23), now), '오늘')
+  assert.equal(dueLabel(at(29, 1), now), '내일')
+  assert.equal(dueLabel(at(1 + 30, 9), now), '3일 뒤')
+})
+
+test('cloze 빈칸 나누기', () => {
+  assert.deepEqual(clozeParts('{{cin}}은 {{ 입력 }} 스트림'), [
+    { text: 'cin', blank: true },
+    { text: '은 ', blank: false },
+    { text: '입력', blank: true },
+    { text: ' 스트림', blank: false },
+  ])
+})
 
 test('현지 날짜 기준 오늘이면 시각, 아니면 날짜 (한국 새벽에도 UTC로 하루 밀리지 않음)', () => {
   const now = new Date(2026, 10, 28, 3, 0) // 현지 11월 28일 03:00 (UTC로는 27일일 수 있음)

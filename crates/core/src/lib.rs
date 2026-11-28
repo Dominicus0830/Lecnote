@@ -1,9 +1,10 @@
 // lecnote 데이터 폴더, SQLite 스토어, 단계별 결과 캐시(blake3 키)
 
 pub mod correct;
+pub mod fsrs;
 
-use rusqlite::{Connection, OptionalExtension, params};
-pub use rusqlite::{Error as DbError, ErrorCode as DbErrorCode};
+use rusqlite::{Connection, params};
+pub use rusqlite::{Error as DbError, ErrorCode as DbErrorCode, OptionalExtension};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
@@ -90,6 +91,17 @@ CREATE TABLE IF NOT EXISTS chats (
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL,
   text TEXT NOT NULL, meta TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
+-- 암기 카드: kind qa(앞/뒤) | cloze(앞면에 {{답}} 빈칸). 시각은 유닉스 초. stability NULL = 아직 한 번도 안 본 카드
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER,
+  kind TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL DEFAULT '', author TEXT NOT NULL,
+  due INTEGER NOT NULL, stability REAL, difficulty REAL, reps INTEGER NOT NULL DEFAULT 0, lapses INTEGER NOT NULL DEFAULT 0,
+  last_review INTEGER, created_at INTEGER NOT NULL, UNIQUE (subject_id, front));
+-- 복습 기록 (나중에 진도 화면·가중치 조정에 쓴다)
+CREATE TABLE IF NOT EXISTS reviews (
+  id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE, rating INTEGER NOT NULL,
+  at INTEGER NOT NULL, elapsed INTEGER NOT NULL, stability REAL NOT NULL, difficulty REAL NOT NULL);
 ";
 
 pub struct Store {
@@ -176,7 +188,82 @@ pub struct SubjectInfo {
     pub id: i64,
     pub name: String,
     pub lectures: i64,
+    pub cards: i64,
+    /// 오늘(로컬 자정 전까지) 복습할 카드 수
+    pub due: i64,
     pub created_at: String,
+}
+
+pub struct NewCard {
+    pub kind: String,
+    pub front: String,
+    pub back: String,
+    pub lecture_id: Option<i64>,
+    pub slide_no: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Card {
+    pub id: i64,
+    pub subject_id: i64,
+    pub lecture_id: Option<i64>,
+    /// 회차 번호 (회차가 지워졌거나 없으면 None)
+    pub lecture_no: Option<i64>,
+    pub slide_no: Option<i64>,
+    pub kind: String,
+    pub front: String,
+    pub back: String,
+    pub author: String,
+    pub due: i64,
+    pub stability: Option<f64>,
+    pub difficulty: Option<f64>,
+    pub reps: i64,
+    pub lapses: i64,
+    pub last_review: Option<i64>,
+}
+
+impl Card {
+    pub fn memory(&self) -> Option<fsrs::Memory> {
+        Some(fsrs::Memory { stability: self.stability?, difficulty: self.difficulty? })
+    }
+
+    /// 평가 1~4를 누르면 각각 몇 초 뒤 다시 나오는지 (버튼에 표시)
+    pub fn preview(&self, now: i64) -> [i64; 4] {
+        let elapsed = self.last_review.map_or(0, |t| now - t);
+        [1, 2, 3, 4].map(|g| fsrs::schedule(self.memory(), elapsed, g).1)
+    }
+}
+
+const CARD_COLS: &str = "SELECT c.id, c.subject_id, c.lecture_id, l.no, c.slide_no, c.kind, c.front, c.back, c.author, c.due,
+    c.stability, c.difficulty, c.reps, c.lapses, c.last_review FROM cards c LEFT JOIN lectures l ON l.id = c.lecture_id";
+
+fn card_row(r: &rusqlite::Row) -> rusqlite::Result<Card> {
+    Ok(Card {
+        id: r.get(0)?,
+        subject_id: r.get(1)?,
+        lecture_id: r.get(2)?,
+        lecture_no: r.get(3)?,
+        slide_no: r.get(4)?,
+        kind: r.get(5)?,
+        front: r.get(6)?,
+        back: r.get(7)?,
+        author: r.get(8)?,
+        due: r.get(9)?,
+        stability: r.get(10)?,
+        difficulty: r.get(11)?,
+        reps: r.get(12)?,
+        lapses: r.get(13)?,
+        last_review: r.get(14)?,
+    })
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// 다음 로컬 자정(유닉스 초). "오늘 복습할 카드"의 경계
+fn day_end(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT CAST(strftime('%s', 'now', 'localtime', 'start of day', '+1 day', 'utc') AS INTEGER)", [], |r| r.get(0))
 }
 
 /// 슬라이드 1장 + 그 구간 발화 + 최신 교정본
@@ -259,10 +346,15 @@ impl Store {
     /// 과목 + 회차 수, 만든 순서
     pub fn list_subjects(&self) -> rusqlite::Result<Vec<SubjectInfo>> {
         let mut st = self.conn.prepare(
-            "SELECT s.id, s.name, (SELECT COUNT(*) FROM lectures l WHERE l.subject_id = s.id), s.created_at
+            "SELECT s.id, s.name, (SELECT COUNT(*) FROM lectures l WHERE l.subject_id = s.id), s.created_at,
+               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id),
+               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id AND c.due < ?1)
              FROM subjects s ORDER BY s.id",
         )?;
-        st.query_map([], |r| Ok(SubjectInfo { id: r.get(0)?, name: r.get(1)?, lectures: r.get(2)?, created_at: r.get(3)? }))?
+        let until = day_end(&self.conn)?;
+        st.query_map([until], |r| {
+            Ok(SubjectInfo { id: r.get(0)?, name: r.get(1)?, lectures: r.get(2)?, created_at: r.get(3)?, cards: r.get(4)?, due: r.get(5)? })
+        })?
             .collect()
     }
 
@@ -335,6 +427,64 @@ impl Store {
                 Ok(Message { id: r.get(0)?, role: r.get(1)?, text: r.get(2)?, meta: meta.and_then(|m| serde_json::from_str(&m).ok()), created_at: r.get(4)? })
             })?
             .collect()
+    }
+
+    /// 카드 여러 장 추가. 같은 과목에 앞면이 같은 카드가 있으면 건너뛴다. 추가한 id들
+    pub fn add_cards(&self, subject: i64, author: &str, cards: &[NewCard]) -> rusqlite::Result<Vec<i64>> {
+        let now = unix_now();
+        let mut ids = Vec::new();
+        for c in cards {
+            let n = self.conn.execute(
+                "INSERT OR IGNORE INTO cards (subject_id, lecture_id, slide_no, kind, front, back, author, due, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![subject, c.lecture_id, c.slide_no, c.kind, c.front.trim(), c.back.trim(), author, now],
+            )?;
+            if n > 0 {
+                ids.push(self.conn.last_insert_rowid());
+            }
+        }
+        Ok(ids)
+    }
+
+    /// 과목의 카드. `due_only`면 오늘 복습할 카드만 (복습 시각 순), 아니면 만든 순서
+    pub fn cards(&self, subject: i64, due_only: bool) -> rusqlite::Result<Vec<Card>> {
+        let until = if due_only { day_end(&self.conn)? } else { i64::MAX };
+        let order = if due_only { "c.due, c.id" } else { "c.id" };
+        self.conn
+            .prepare(&format!("{CARD_COLS} WHERE c.subject_id = ?1 AND c.due < ?2 ORDER BY {order}"))?
+            .query_map(params![subject, until], card_row)?
+            .collect()
+    }
+
+    pub fn card(&self, id: i64) -> rusqlite::Result<Option<Card>> {
+        self.conn.query_row(&format!("{CARD_COLS} WHERE c.id = ?1"), [id], card_row).optional()
+    }
+
+    /// 앞/뒷면 고치기. 같은 과목에 같은 앞면이 있으면 UNIQUE 위반
+    pub fn edit_card(&self, id: i64, front: &str, back: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE cards SET front = ?2, back = ?3 WHERE id = ?1", params![id, front.trim(), back.trim()]).map(|_| ())
+    }
+
+    pub fn delete_card(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM cards WHERE id = ?1", [id]).map(|_| ())
+    }
+
+    /// 평가 저장 → 다음 복습 시각(유닉스 초). 없는 카드면 None
+    pub fn review_card(&self, id: i64, rating: fsrs::Rating, now: i64) -> rusqlite::Result<Option<i64>> {
+        let Some(c) = self.card(id)? else { return Ok(None) };
+        let elapsed = c.last_review.map_or(0, |t| now - t);
+        let (m, secs) = fsrs::schedule(c.memory(), elapsed, rating);
+        let due = now + secs;
+        self.conn.execute(
+            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, reps = reps + 1, lapses = lapses + (?5 = 1), last_review = ?6
+             WHERE id = ?1",
+            params![id, due, m.stability, m.difficulty, rating, now],
+        )?;
+        self.conn.execute(
+            "INSERT INTO reviews (card_id, rating, at, elapsed, stability, difficulty) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, rating, now, elapsed, m.stability, m.difficulty],
+        )?;
+        Ok(Some(due))
     }
 
     /// 회차의 발화 전부 (슬라이드 없는 음성 회차의 리더용)
@@ -697,6 +847,29 @@ mod tests {
         assert_eq!(m[1].meta.as_ref().unwrap()["name"], "get_outline");
         s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
         assert!(s.chats(None, None).unwrap().is_empty(), "과목을 지우면 대화도 지워진다");
+    }
+
+    #[test]
+    fn cards_dedupe_review_and_cascade() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let card = |front: &str| NewCard { kind: "qa".into(), front: front.into(), back: "답".into(), lecture_id: None, slide_no: None };
+        let ids = s.add_cards(subj, "claude", &[card("포인터란?"), card(" 포인터란? "), card("참조란?")]).unwrap();
+        assert_eq!(ids.len(), 2, "앞면이 같으면 건너뛴다");
+        let sub = &s.list_subjects().unwrap()[0];
+        assert_eq!((sub.cards, sub.due), (2, 2), "새 카드는 바로 복습 대상");
+        let now = unix_now();
+        let due = s.review_card(ids[0], 3, now).unwrap().unwrap();
+        assert_eq!(due - now, 3 * 86_400);
+        assert_eq!(s.cards(subj, true).unwrap().len(), 1);
+        let again = s.review_card(ids[1], 1, now).unwrap().unwrap();
+        assert_eq!(again - now, fsrs::RELEARN_SECS);
+        let c = s.card(ids[1]).unwrap().unwrap();
+        assert_eq!((c.reps, c.lapses), (1, 1));
+        assert!(c.preview(now + 600)[0] == fsrs::RELEARN_SECS);
+        assert!(s.edit_card(ids[1], "포인터란?", "").is_err(), "고칠 때도 중복 금지");
+        s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
+        assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM reviews", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

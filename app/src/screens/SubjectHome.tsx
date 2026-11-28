@@ -1,10 +1,10 @@
-// 과목 홈 탭: 최근 수업 회차와 학습 대화를 나란히. 새 대화 만들기(범위 = 과목 전체 또는 회차 하나)
+// 과목 홈 탭: 맨 위 오늘 복습 줄, 아래 최근 수업 회차와 학습 대화를 나란히. 새 대화 만들기(범위 = 과목 전체 또는 회차 하나)
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { errText, postJson, type Chat, type Lecture } from '@/lib/api'
+import { errText, postJson, type Chat, type Lecture, type Subject } from '@/lib/api'
 import { when } from '@/lib/format'
 
 const RECENT = 3
@@ -36,7 +36,41 @@ function Head({ title, action, onAction }: { title: string; action: string; onAc
   )
 }
 
+/** 홈 맨 위 한 줄: 오늘 복습할 카드 수 + 복습 시작 */
+function ReviewRow({ subject, onReview, onCards }: { subject: Subject; onReview: () => void; onCards: () => void }) {
+  return (
+    <div className="col-span-2 flex h-12 items-center gap-3 border-b">
+      {subject.due > 0 ? (
+        <>
+          <p className="flex-1">
+            오늘 복습할 카드 <span className="font-mono">{subject.due}</span>장
+          </p>
+          <Button onClick={onReview}>복습 시작</Button>
+        </>
+      ) : (
+        <>
+          <p className="flex-1 text-muted-foreground">
+            {subject.cards > 0 ? (
+              <>
+                오늘 복습할 카드가 없습니다. 카드 <span className="font-mono">{subject.cards}</span>장
+              </>
+            ) : (
+              '암기 카드가 없습니다. 학습 대화에서 카드를 만들게 하거나 직접 추가하세요.'
+            )}
+          </p>
+          <Button variant="ghost" size="sm" className="-mr-2 text-muted-foreground" onClick={onCards}>
+            카드 보기
+          </Button>
+        </>
+      )}
+    </div>
+  )
+}
+
 type Props = {
+  subject: Subject
+  onReview: () => void
+  onCards: () => void
   lectures: Lecture[]
   /** null = 아직 불러오는 중 */
   chats: Chat[] | null
@@ -47,14 +81,15 @@ type Props = {
   onNewChat: () => void
 }
 
-export function SubjectHome({ lectures, chats, onOpenLecture, onAddLecture, onAllLectures, onOpenChat, onNewChat }: Props) {
+export function SubjectHome({ subject, onReview, onCards, lectures, chats, onOpenLecture, onAddLecture, onAllLectures, onOpenChat, onNewChat }: Props) {
   const [allChats, setAllChats] = useState(false)
   const recent = [...lectures].sort((a, b) => (b.no ?? 0) - (a.no ?? 0) || b.id - a.id).slice(0, RECENT)
   const row = 'flex h-10 w-full items-center gap-3 border-b text-left enabled:hover:bg-muted/60 disabled:cursor-default disabled:text-muted-foreground'
   const noOf = (id: number | null) => lectures.find((l) => l.id === id)?.no
   const shownChats = chats && (allChats ? chats : chats.slice(0, 6))
   return (
-    <div className="grid grid-cols-2 gap-6">
+    <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+      <ReviewRow subject={subject} onReview={onReview} onCards={onCards} />
       <section>
         <Head title="수업 회차" action="회차 추가" onAction={onAddLecture} />
         {recent.length === 0 && <p className="py-3 text-muted-foreground">회차가 없습니다. 강의 영상이나 녹음 파일을 끌어다 놓으세요.</p>}

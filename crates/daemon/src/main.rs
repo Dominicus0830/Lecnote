@@ -1,6 +1,7 @@
 // lecnote daemon: 127.0.0.1 로컬 HTTP API(랜덤 토큰 인증), 작업 큐(GPU 작업 1개씩), SSE 진행률
 
 mod api;
+mod cards;
 mod chat;
 mod pipeline;
 
@@ -93,6 +94,9 @@ async fn main() {
         .route("/chats/{id}/stop", post(chat::stop))
         .route("/chats/{id}/events", get(chat::events))
         .route("/claude/status", get(chat::status))
+        .route("/cards", get(cards::list).post(cards::add))
+        .route("/cards/{id}", patch(cards::edit).delete(cards::delete))
+        .route("/cards/{id}/review", post(cards::review))
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .layer(middleware::from_fn_with_state(app.clone(), auth))

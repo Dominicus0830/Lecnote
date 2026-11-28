@@ -53,7 +53,9 @@ fn scope_prompt(scope: &str) -> String {
          - 강의 데이터는 lecnote MCP 도구로만 가져온다. get_slides는 한 번에 최대 5장씩, 필요한 부분만.\n\
          - get_slide_image는 텍스트로 판단이 안 될 때만 쓴다.\n\
          - 전사의 저신뢰 단어는 근거가 없으면 추측하지 말고 [?원문]으로 남긴다.\n\
-         - 한국어로, 짧은 문장과 표 위주로 답한다. 슬라이드 번호(#3)와 시각(12:34)을 근거로 붙인다.\n"
+         - 한국어로, 짧은 문장과 표 위주로 답한다. 슬라이드 번호(#3)와 시각(12:34)을 근거로 붙인다.\n\
+         - 암기 카드를 만들어 달라고 하면 add_cards로 저장한다. 카드 하나에 사실 하나, 답은 한 단어~한 문장. \
+           정의·용어는 cloze(앞면에 {{{{답}}}}), 이유·적용은 qa. 예/아니오·나열형 질문 금지. 채팅에는 저장한 장수만 짧게.\n"
     )
 }
 
@@ -61,7 +63,7 @@ fn scope_prompt(scope: &str) -> String {
 fn brief(input: &Value) -> String {
     input.as_object().map_or(String::new(), |o| {
         o.iter()
-            .map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), |s| s.chars().take(40).collect())))
+            .map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), str::to_string).chars().take(40).collect::<String>()))
             .collect::<Vec<_>>()
             .join(" ")
     })

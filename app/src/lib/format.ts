@@ -37,6 +37,27 @@ export const roleLabel: Record<Role, string> = {
 
 export const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p
 
+/** 간격(초) → "10분", "3일", "2개월", "1.5년" (복습 버튼) */
+export function span(secs: number) {
+  const d = secs / 86400
+  if (d < 1) return secs < 3600 ? `${Math.max(1, Math.round(secs / 60))}분` : `${Math.round(secs / 3600)}시간`
+  if (d < 30) return `${Math.round(d)}일`
+  if (d < 365) return `${Math.round(d / 30)}개월`
+  return `${(d / 365).toFixed(1).replace(/\.0$/, '')}년`
+}
+
+/** 다음 복습(유닉스 초) → "오늘" 또는 "3일 뒤" (현지 날짜 기준) */
+export function dueLabel(due: number, now = new Date()) {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000
+  const days = Math.floor((due - start) / 86400)
+  return days <= 0 ? '오늘' : days === 1 ? '내일' : `${days}일 뒤`
+}
+
+/** cloze 앞면 "{{cin}}은 입력" → 글/빈칸 조각 */
+export function clozeParts(front: string): { text: string; blank: boolean }[] {
+  return front.split(/(\{\{.*?\}\})/).filter(Boolean).map((t) => (t.startsWith('{{') && t.endsWith('}}') ? { text: t.slice(2, -2).trim(), blank: true } : { text: t, blank: false }))
+}
+
 /** "2026-11-28 21:40:02"(DB는 현지 시각) → 오늘이면 "21:40", 아니면 날짜. toISOString은 UTC라 쓰지 않는다 */
 export function when(s: string, now = new Date()) {
   const p = (n: number) => String(n).padStart(2, '0')

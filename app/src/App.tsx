@@ -1,10 +1,11 @@
-// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차, 회차 → 처리 중 또는 노트 리더, 학습 대화). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
+// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, type Chat as ChatT, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { Chat } from '@/screens/Chat'
 import { Processing } from '@/screens/Processing'
 import { Reader } from '@/screens/Reader'
+import { Review } from '@/screens/Review'
 import { Sidebar, SubjectNameForm, type Sel } from '@/screens/Sidebar'
 import { Subject, type Tab } from '@/screens/Subject'
 import { NewChatDialog } from '@/screens/SubjectHome'
@@ -28,6 +29,7 @@ export default function App() {
   /** 과목별 마지막 탭 (회차를 열었다 돌아와도 유지) */
   const [tabs, setTabs] = useState<Record<number, Tab>>({})
   const [newChat, setNewChat] = useState(false)
+  const [review, setReview] = useState(false)
 
   const load = () =>
     Promise.all([getJson<SubjectT[]>('/subjects'), getJson<Lecture[]>('/lectures')]).then(
@@ -54,6 +56,7 @@ export default function App() {
     setSel(s)
     setJob(null)
     setChat(null)
+    setReview(false)
     localStorage.setItem(LAST, String(s))
   }
 
@@ -97,7 +100,7 @@ export default function App() {
   return (
     <div className="flex h-dvh">
       {/* 리더는 읽기에 집중: 과목 목록을 접어 가운데 본문 폭을 확보한다 */}
-      {!job?.read && chat == null && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
+      {!job?.read && chat == null && !review && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (
@@ -116,7 +119,17 @@ export default function App() {
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-auto">
-          {chat != null && subject ? (
+          {review && subject ? (
+            <Review
+              key={subject.id}
+              subjectId={subject.id}
+              subjectName={subject.name}
+              onBack={() => {
+                setReview(false)
+                load()
+              }}
+            />
+          ) : chat != null && subject ? (
             <Chat
               key={chat}
               chat={chat}
@@ -124,7 +137,11 @@ export default function App() {
               chats={chats}
               onOpen={setChat}
               onNew={() => setNewChat(true)}
-              onBack={() => setChat(null)}
+              onBack={() => {
+                setChat(null)
+                // 대화에서 카드를 만들었을 수 있다 → 과목 카드 수 갱신
+                load()
+              }}
               onChanged={loadChats}
               onDeleted={() => {
                 setChat(null)
@@ -167,6 +184,7 @@ export default function App() {
               onNewChat={() => setNewChat(true)}
               tab={(subjectId != null && tabs[subjectId]) || 'home'}
               onTab={(t) => subjectId != null && setTabs((m) => ({ ...m, [subjectId]: t }))}
+              onReview={() => setReview(true)}
             />
           )}
         </div>

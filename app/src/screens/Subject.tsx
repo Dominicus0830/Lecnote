@@ -1,4 +1,4 @@
-// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬)
+// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드)
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { del, errText, isTauri, patchJson, type Chat, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
+import { Cards } from './Cards'
 import { SubjectHome } from './SubjectHome'
 
 type SortKey = 'no' | 'title' | 'duration' | 'date'
@@ -77,12 +78,14 @@ type Props = {
   /** 탭은 App이 과목별로 기억한다 (회차를 열었다 돌아와도 그대로) */
   tab: Tab
   onTab: (t: Tab) => void
+  onReview: () => void
 }
 
-export type Tab = 'home' | 'sessions'
-const TABS: Tab[] = ['home', 'sessions']
+export type Tab = 'home' | 'sessions' | 'cards'
+const TABS: Tab[] = ['home', 'sessions', 'cards']
+const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드' }
 
-export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab }: Props) {
+export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
   const tab: Tab = subject ? tab0 : 'sessions'
   const [q, setQ] = useState('')
@@ -228,7 +231,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
               className={`-mb-px h-8 min-w-10 border-b-2 px-2 ${tab === t ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
               onClick={() => setTab(t)}
             >
-              {t === 'home' ? '홈' : '회차'}
+              {TAB_NAME[t]}
             </button>
           ))}
         </div>
@@ -237,6 +240,9 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {subject && tab === 'home' && (
         <div role="tabpanel" id="panel-home" aria-labelledby="tab-home">
           <SubjectHome
+            subject={subject}
+            onReview={onReview}
+            onCards={() => setTab('cards')}
             lectures={lectures}
             chats={chats}
             onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
@@ -245,6 +251,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
             onOpenChat={onOpenChat}
             onNewChat={onNewChat}
           />
+        </div>
+      )}
+
+      {subject && tab === 'cards' && (
+        <div role="tabpanel" id="panel-cards" aria-labelledby="tab-cards">
+          <Cards subjectId={subject.id} onReview={onReview} onChanged={onChanged} />
         </div>
       )}
 
@@ -344,6 +356,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
                     <>
                       {' '}
                       학습 대화 <span className="font-mono">{chats?.length}</span>개는 함께 지워집니다.
+                    </>
+                  )}
+                  {subject.cards > 0 && (
+                    <>
+                      {' '}
+                      암기 카드 <span className="font-mono">{subject.cards}</span>장과 복습 기록도 함께 지워집니다.
                     </>
                   )}
                 </DialogDescription>

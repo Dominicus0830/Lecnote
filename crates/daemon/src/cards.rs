@@ -1,0 +1,176 @@
+// 암기 카드 HTTP 핸들러: 목록/추가(앱·MCP)/고치기/삭제/복습 평가. 일정 계산은 core::fsrs (토큰 0)
+
+use crate::App;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use lecnote_core::{Card, DbErrorCode, NewCard, OptionalExtension, unix_now};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+type Res<T> = Result<T, (StatusCode, String)>;
+fn ise(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+fn bad(m: impl Into<String>) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, m.into())
+}
+
+const MAX_FRONT: usize = 500;
+const MAX_BACK: usize = 1000;
+/// 한 번에 추가할 수 있는 카드 수 (Claude가 폭주해도 과목이 카드로 덮이지 않게)
+const MAX_BATCH: usize = 50;
+
+/// 카드 내용 검사. qa는 뒷면 필수, cloze는 앞면에 비지 않은 {{답}}이 하나 이상
+pub fn validate(kind: &str, front: &str, back: &str) -> Result<(), String> {
+    let (front, back) = (front.trim(), back.trim());
+    if front.is_empty() {
+        return Err("앞면이 비었습니다".into());
+    }
+    if front.chars().count() > MAX_FRONT || back.chars().count() > MAX_BACK {
+        return Err(format!("너무 깁니다 (앞면 {MAX_FRONT}자, 뒷면 {MAX_BACK}자까지)"));
+    }
+    match kind {
+        "qa" if back.is_empty() => Err("qa 카드는 뒷면(답)이 필요합니다".into()),
+        "qa" => Ok(()),
+        "cloze" => {
+            let ok = front.split("{{").skip(1).any(|p| p.split_once("}}").is_some_and(|(a, _)| !a.trim().is_empty()));
+            if ok { Ok(()) } else { Err("cloze 카드는 앞면에 {{답}} 빈칸이 필요합니다".into()) }
+        }
+        _ => Err(format!("알 수 없는 kind: {kind} (qa 또는 cloze)")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ListQ {
+    subject: i64,
+    /// 1이면 오늘 복습할 카드만 + 버튼별 다음 간격
+    #[serde(default)]
+    due: u8,
+}
+
+#[derive(Serialize)]
+pub struct CardOut {
+    #[serde(flatten)]
+    card: Card,
+    /// 다시/어려움/알맞음/쉬움을 누르면 몇 초 뒤 다시 나오는지
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<[i64; 4]>,
+}
+
+pub async fn list(State(app): State<App>, Query(q): Query<ListQ>) -> Res<Json<Vec<CardOut>>> {
+    let now = unix_now();
+    let cards = app.store.lock().unwrap().cards(q.subject, q.due == 1).map_err(ise)?;
+    Ok(Json(cards.into_iter().map(|c| CardOut { preview: (q.due == 1).then(|| c.preview(now)), card: c }).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct CardIn {
+    kind: String,
+    front: String,
+    #[serde(default)]
+    back: String,
+    lecture_id: Option<i64>,
+    slide_no: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct AddReq {
+    /// 과목 id 또는 이름 (MCP는 이름만 안다)
+    subject_id: Option<i64>,
+    subject: Option<String>,
+    /// user | claude
+    #[serde(default = "user")]
+    author: String,
+    cards: Vec<CardIn>,
+}
+fn user() -> String {
+    "user".into()
+}
+
+pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Value>> {
+    if r.cards.is_empty() || r.cards.len() > MAX_BATCH {
+        return Err(bad(format!("카드는 한 번에 1~{MAX_BATCH}장")));
+    }
+    let author = if r.author == "claude" { "claude" } else { "user" };
+    let s = app.store.lock().unwrap();
+    let subject: i64 = match (r.subject_id, r.subject.as_deref()) {
+        (Some(id), _) => s.subject_name(id).map_err(ise)?.map(|_| id),
+        (None, Some(name)) => s.conn.query_row("SELECT id FROM subjects WHERE name = ?1", [name], |x| x.get(0)).optional().map_err(ise)?,
+        _ => return Err(bad("subject_id 또는 subject가 필요합니다")),
+    }
+    .ok_or((StatusCode::NOT_FOUND, "과목 없음".into()))?;
+    let mut ok = Vec::new();
+    let mut invalid = Vec::new();
+    for (i, c) in r.cards.into_iter().enumerate() {
+        if let Err(e) = validate(&c.kind, &c.front, &c.back) {
+            invalid.push(json!({ "index": i, "reason": e }));
+            continue;
+        }
+        if let Some(l) = c.lecture_id {
+            let owner: Option<Option<i64>> = s.conn.query_row("SELECT subject_id FROM lectures WHERE id = ?1", [l], |x| x.get(0)).optional().map_err(ise)?;
+            if owner != Some(Some(subject)) {
+                invalid.push(json!({ "index": i, "reason": format!("회차 {l}는 이 과목 회차가 아닙니다") }));
+                continue;
+            }
+        }
+        ok.push(NewCard { kind: c.kind, front: c.front, back: c.back, lecture_id: c.lecture_id, slide_no: c.slide_no.filter(|_| c.lecture_id.is_some()) });
+    }
+    let ids = s.add_cards(subject, author, &ok).map_err(ise)?;
+    Ok(Json(json!({ "added": ids.len(), "duplicate": ok.len() - ids.len(), "invalid": invalid, "ids": ids })))
+}
+
+#[derive(Deserialize)]
+pub struct EditReq {
+    front: String,
+    #[serde(default)]
+    back: String,
+}
+
+pub async fn edit(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<EditReq>) -> Res<Json<Value>> {
+    let s = app.store.lock().unwrap();
+    let c = s.card(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "카드 없음".into()))?;
+    validate(&c.kind, &r.front, &r.back).map_err(bad)?;
+    s.edit_card(id, &r.front, &r.back).map_err(|e| match e.sqlite_error_code() {
+        Some(DbErrorCode::ConstraintViolation) => (StatusCode::CONFLICT, "같은 앞면의 카드가 이미 있습니다".into()),
+        _ => ise(e),
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    app.store.lock().unwrap().delete_card(id).map_err(ise)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct ReviewReq {
+    rating: u8,
+}
+
+pub async fn review(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<ReviewReq>) -> Res<Json<Value>> {
+    if !(1..=4).contains(&r.rating) {
+        return Err(bad("rating은 1~4"));
+    }
+    let due = app.store.lock().unwrap().review_card(id, r.rating, unix_now()).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "카드 없음".into()))?;
+    Ok(Json(json!({ "due": due })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate;
+
+    #[test]
+    fn card_validation() {
+        assert!(validate("qa", "포인터란?", "주소를 담는 변수").is_ok());
+        assert!(validate("qa", "포인터란?", " ").is_err());
+        assert!(validate("cloze", "{{cin}}은 표준 입력 스트림", "").is_ok());
+        assert!(validate("cloze", "빈칸 없음", "").is_err());
+        assert!(validate("cloze", "{{ }} 빈 빈칸", "").is_err());
+        assert!(validate("cloze", "닫힘 없음 {{cin", "").is_err());
+        assert!(validate("mcq", "x", "y").is_err());
+        assert!(validate("qa", &"가".repeat(501), "y").is_err());
+    }
+}

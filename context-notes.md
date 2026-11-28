@@ -138,3 +138,14 @@
 - 프로세스 종료는 Proc 제거 = kill_on_drop. daemon이 강제 종료돼도 stdin 파이프가 닫혀 claude가 끝남(Job Object는 아직).
 - 최신 Chromium은 scrollIntoView가 Promise를 돌려줌 → `useEffect(() => el.scrollIntoView())`처럼 화살표로 반환하면 React가 정리 함수로 착각해 화면 전체가 죽음. 항상 중괄호.
 - 빠른 명령 버튼은 입력칸만 채움(바로 보내지 않음, 10.5). 암기카드 버튼은 ④ 카드 기능 때.
+
+## M10 암기 카드 (2026-11-29)
+- 스케줄러: 문서(C.7)의 "고정 간격부터"보다 FSRS-5를 직접 구현(공식 몇 줄, 새 의존성 없음, 같은 기억률에 복습 적음). 가중치는 기본값, 최적화는 reviews가 쌓이면.
+- 학습 단계(learning steps)는 안 둠: "다시" = 10분 뒤, 그 외는 반올림 일수(최소 1일). 같은 날 재평가는 FSRS-5 단기 공식.
+- "오늘 복습" = due < 다음 현지 자정. SQLite `strftime('%s','now','localtime','start of day','+1 day','utc')`로 계산(daemon과 화면 기준 일치).
+- 시각은 유닉스 초 INTEGER (계산 편의). 기존 테이블의 현지 시각 문자열과 다르니 섞어 쓰지 말 것.
+- 중복: UNIQUE(subject_id, front) + INSERT OR IGNORE → Claude가 같은 카드를 다시 만들어도 조용히 건너뜀(결과에 duplicate 수).
+- cloze 형식은 앞면의 `{{답}}`. 빈칸이 여러 개면 한 장에서 함께 가림(Anki식 c1/c2 분리는 안 함: 카드 하나에 사실 하나 규칙으로 충분).
+- 복습 화면 다음 카드: 지금 복습 시각이 된 카드 먼저, 방금 본 카드는 뒤로. 남은 게 10분 대기 카드뿐이면 그냥 바로 보여 줌(오늘 안에 끝내는 쪽).
+- 대화 도구 줄의 입력 요약이 배열(cards)이면 JSON 전체가 찍혀서 문자열이 아닌 값도 40자로 자름.
+- Git Bash curl로 한글 JSON을 -d에 직접 넣으면 깨짐 → 파일로 --data-binary.

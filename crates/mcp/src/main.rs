@@ -120,6 +120,27 @@ struct AddTerms {
     terms: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+struct CardArg {
+    /// qa(질문/답) 또는 cloze(앞면에 {{답}} 빈칸)
+    kind: String,
+    /// 질문, 또는 {{답}}이 들어간 문장
+    front: String,
+    /// qa의 답. cloze면 보충 설명(선택)
+    #[serde(default)]
+    back: String,
+    /// 근거 강의 id (선택)
+    lecture_id: Option<i64>,
+    /// 근거 슬라이드 번호 (선택)
+    slide_no: Option<i64>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct AddCards {
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+    cards: Vec<CardArg>,
+}
+
 impl Lecnote {
     fn new() -> Self {
         // daemon은 MCP 서버와 같은 폴더에 설치된다
@@ -255,6 +276,41 @@ impl Lecnote {
         guard!(self.check(c.lecture_id).await);
         let body = json!({ "edits": c.edits, "summary": c.summary, "title": c.title, "notes": c.notes });
         match self.call(Method::POST, &format!("/lectures/{}/slides/{}/correction", c.lecture_id, c.slide_no), Some(body)).await {
+            Ok(r) => ok(r.text().await.unwrap_or_default()),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "암기 카드 저장 (한 번에 최대 50장). 카드 하나에 사실 하나. 정의·용어는 cloze(front에 {{답}}), 이유·적용은 qa(front 질문, back 답). 같은 앞면의 카드는 건너뛴다. 결과에 저장/중복/거절 수.")]
+    async fn add_cards(&self, Parameters(mut a): Parameters<AddCards>) -> R {
+        let subject = match &self.scope {
+            Scope::Subject(s) => s.clone(),
+            Scope::Lecture(n) => {
+                let ls = match self.lectures().await {
+                    Ok(l) => l,
+                    Err(e) => return fail(e),
+                };
+                match ls.iter().find(|l| l["id"] == *n).and_then(|l| l["subject"].as_str()) {
+                    Some(s) => s.to_string(),
+                    None => return fail("이 강의는 과목이 없어 카드를 저장할 수 없습니다"),
+                }
+            }
+            Scope::All => match a.subject.take() {
+                Some(s) => s,
+                None => return fail("subject(과목 이름)가 필요합니다"),
+            },
+        };
+        guard!(self.check_subject(&subject).await);
+        for c in &mut a.cards {
+            if let Scope::Lecture(n) = self.scope {
+                c.lecture_id.get_or_insert(n);
+            }
+            if let Some(l) = c.lecture_id {
+                guard!(self.check(l).await);
+            }
+        }
+        let body = json!({ "subject": subject, "author": "claude", "cards": a.cards });
+        match self.call(Method::POST, "/cards", Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }
