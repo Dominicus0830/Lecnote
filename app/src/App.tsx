@@ -6,7 +6,7 @@ import { Chat } from '@/screens/Chat'
 import { Processing } from '@/screens/Processing'
 import { Reader } from '@/screens/Reader'
 import { Sidebar, SubjectNameForm, type Sel } from '@/screens/Sidebar'
-import { Subject } from '@/screens/Subject'
+import { Subject, type Tab } from '@/screens/Subject'
 import { NewChatDialog } from '@/screens/SubjectHome'
 
 /** 회차를 열면: 처리가 끝났으면 리더, 아니면 처리 중 화면 */
@@ -23,7 +23,10 @@ export default function App() {
   })
   const [job, setJob] = useState<Job | null>(null)
   const [chat, setChat] = useState<number | null>(null)
-  const [allChats, setChats] = useState<ChatT[]>([])
+  /** 어느 과목의 대화 목록인지 함께 (과목을 바꾸면 새로 읽을 때까지 null) */
+  const [chatList, setChatList] = useState<{ subject: number; list: ChatT[] } | null>(null)
+  /** 과목별 마지막 탭 (회차를 열었다 돌아와도 유지) */
+  const [tabs, setTabs] = useState<Record<number, Tab>>({})
   const [newChat, setNewChat] = useState(false)
 
   const load = () =>
@@ -60,13 +63,20 @@ export default function App() {
     sel === 'none' ? (unassigned ? 'none' : (subjects?.[0]?.id ?? null)) : subjects?.some((s) => s.id === sel) ? sel : (subjects?.[0]?.id ?? (unassigned ? 'none' : null))
   const subject = typeof cur === 'number' ? (subjects?.find((s) => s.id === cur) ?? null) : null
   const subjectId = subject?.id
-  // 과목을 바꾼 직후 이전 과목 대화가 잠깐 보이지 않게
-  const chats = allChats.filter((c) => c.subject_id === subjectId)
+  const chats = chatList && chatList.subject === subjectId ? chatList.list : null
   const loadChats = () => {
     if (subjectId == null) return
-    getJson<ChatT[]>(`/chats?subject=${subjectId}`).then(setChats, (e) => setError(errText(e)))
+    getJson<ChatT[]>(`/chats?subject=${subjectId}`).then((list) => setChatList({ subject: subjectId, list }), (e) => setError(errText(e)))
   }
   useEffect(loadChats, [subjectId]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 답하는 중인 대화가 있으면 목록(실행 점)을 3초마다 갱신
+  const chatBusy = chats?.some((c) => c.busy)
+  useEffect(() => {
+    if (!chatBusy) return
+    const t = setInterval(loadChats, 3000)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatBusy])
 
   const created = (s: SubjectT) => {
     load()
@@ -93,7 +103,14 @@ export default function App() {
         {error && (
           <div className="flex shrink-0 items-center gap-3 border-b px-6 py-2 text-xs">
             <span className="text-destructive">daemon 연결이 끊겼습니다. 목록이 최신이 아닐 수 있습니다. {error}</span>
-            <Button variant="outline" size="sm" onClick={load}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                load()
+                loadChats()
+              }}
+            >
               다시 연결
             </Button>
           </div>
@@ -148,12 +165,15 @@ export default function App() {
               chats={chats}
               onOpenChat={setChat}
               onNewChat={() => setNewChat(true)}
+              tab={(subjectId != null && tabs[subjectId]) || 'home'}
+              onTab={(t) => subjectId != null && setTabs((m) => ({ ...m, [subjectId]: t }))}
             />
           )}
         </div>
       </main>
       {subject && (
         <NewChatDialog
+          key={subject.id}
           open={newChat}
           subjectId={subject.id}
           subjectName={subject.name}

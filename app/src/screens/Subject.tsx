@@ -70,16 +70,21 @@ type Props = {
   onOpen: (l: Lecture, job: number) => void
   /** 과목 이름/삭제/회차 추가 뒤 목록 다시 읽기 */
   onChanged: () => void
-  chats: Chat[]
+  /** null = 아직 불러오는 중 */
+  chats: Chat[] | null
   onOpenChat: (id: number) => void
   onNewChat: () => void
+  /** 탭은 App이 과목별로 기억한다 (회차를 열었다 돌아와도 그대로) */
+  tab: Tab
+  onTab: (t: Tab) => void
 }
 
-type Tab = 'home' | 'sessions'
+export type Tab = 'home' | 'sessions'
+const TABS: Tab[] = ['home', 'sessions']
 
-export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat }: Props) {
+export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
-  const [tab, setTab] = useState<Tab>(subject ? 'home' : 'sessions')
+  const tab: Tab = subject ? tab0 : 'sessions'
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<[SortKey, 1 | -1]>(['no', -1])
   const [adding, setAdding] = useState(false)
@@ -113,14 +118,14 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
         e.preventDefault()
         // 회차 탭으로 바꾼 뒤 그려진 검색칸에 포커스
         setTimeout(() => search.current?.focus())
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'n' && subject) {
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'n' && subject && !document.querySelector('[role=dialog]')) {
         e.preventDefault()
         setAdding(true)
       }
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [subject])
+  }, [subject, setTab])
 
   const rename = async () => {
     if (!subject || !name.trim() || name.trim() === subject.name) return setRenaming(false)
@@ -200,13 +205,27 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {!subject && <p className="text-muted-foreground">과목이 정해지지 않은 회차입니다.</p>}
 
       {subject && (
-        <div role="tablist" aria-label="과목 화면" className="flex gap-4 border-b">
-          {(['home', 'sessions'] as Tab[]).map((t) => (
+        <div
+          role="tablist"
+          aria-label="과목 화면"
+          className="flex gap-2 border-b"
+          onKeyDown={(e) => {
+            // 화살표로 탭 이동 (WAI-ARIA 탭 패턴)
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+            const next = TABS[(TABS.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length]
+            setTab(next)
+            setTimeout(() => document.getElementById(`tab-${next}`)?.focus())
+          }}
+        >
+          {TABS.map((t) => (
             <button
               key={t}
+              id={`tab-${t}`}
               role="tab"
               aria-selected={tab === t}
-              className={`-mb-px h-8 border-b-2 ${tab === t ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+              aria-controls={`panel-${t}`}
+              tabIndex={tab === t ? 0 : -1}
+              className={`-mb-px h-8 min-w-10 border-b-2 px-2 ${tab === t ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
               onClick={() => setTab(t)}
             >
               {t === 'home' ? '홈' : '회차'}
@@ -216,75 +235,81 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       )}
 
       {subject && tab === 'home' && (
-        <SubjectHome
-          lectures={lectures}
-          chats={chats}
-          onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
-          onAddLecture={() => setAdding(true)}
-          onAllLectures={() => setTab('sessions')}
-          onOpenChat={onOpenChat}
-          onNewChat={onNewChat}
-        />
+        <div role="tabpanel" id="panel-home" aria-labelledby="tab-home">
+          <SubjectHome
+            lectures={lectures}
+            chats={chats}
+            onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
+            onAddLecture={() => setAdding(true)}
+            onAllLectures={() => setTab('sessions')}
+            onOpenChat={onOpenChat}
+            onNewChat={onNewChat}
+          />
+        </div>
       )}
 
-      {tab === 'sessions' && lectures.length > 0 && (
-        <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목 검색 (/)" className="w-64" />
-      )}
-      {tab === 'sessions' && subject && lectures.length === 0 && (
-        <p className="text-muted-foreground">회차가 없습니다. 강의 영상이나 녹음 파일을 끌어다 놓으세요.</p>
-      )}
-      {tab === 'sessions' && lectures.length > 0 && rows.length === 0 && <p className="text-muted-foreground">검색 결과가 없습니다.</p>}
+      {tab === 'sessions' && (
+        <div role="tabpanel" id="panel-sessions" aria-labelledby={subject ? 'tab-sessions' : undefined} className="flex flex-col gap-4">
+          {lectures.length > 0 && (
+            <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목 검색 (/)" className="w-64" />
+          )}
+          {subject && lectures.length === 0 && (
+            <p className="text-muted-foreground">회차가 없습니다. 강의 영상이나 녹음 파일을 끌어다 놓으세요.</p>
+          )}
+          {lectures.length > 0 && rows.length === 0 && <p className="text-muted-foreground">검색 결과가 없습니다.</p>}
 
-      {tab === 'sessions' && rows.length > 0 && (
-        <Table>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              <SortHead k="no" sort={sort} onSort={onSort} className="w-16">
-                회차
-              </SortHead>
-              <SortHead k="title" sort={sort} onSort={onSort}>
-                제목
-              </SortHead>
-              <TableHead className="w-14">형식</TableHead>
-              <SortHead k="duration" sort={sort} onSort={onSort} className="w-20 text-right">
-                길이
-              </SortHead>
-              <TableHead className="w-20">상태</TableHead>
-              <TableHead className="w-28 text-right">교정</TableHead>
-              <SortHead k="date" sort={sort} onSort={onSort} className="w-24 text-right">
-                추가한 날
-              </SortHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((l) => {
-              const job = l.last_job
-              // 처리 기록이 없는 행은 열 화면이 없으므로 누를 수 없게 (포커스·호버 없음)
-              const open = job != null ? () => onOpen(l, job) : undefined
-              return (
-                <TableRow
-                  key={l.id}
-                  tabIndex={open ? 0 : undefined}
-                  className={`h-8 cursor-default ${open ? '' : 'hover:bg-transparent'}`}
-                  onClick={open}
-                  onKeyDown={(e) => open && e.key === 'Enter' && open()}
-                >
-                  <TableCell className="font-mono text-xs text-muted-foreground">{l.no != null ? String(l.no).padStart(2, '0') : '–'}</TableCell>
-                  <TableCell className="max-w-0 truncate font-medium">{l.title}</TableCell>
-                  <TableCell className="text-muted-foreground">{l.kind === 'video' ? '영상' : '음성'}</TableCell>
-                  <TableCell className="text-right font-mono text-xs text-muted-foreground">{hms(l.duration_s)}</TableCell>
-                  <TableCell>
-                    <Status l={l} />
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Progress done={l.corrected} total={l.slides} />
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs text-muted-foreground">{day(l.created_at)}</TableCell>
+          {rows.length > 0 && (
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <SortHead k="no" sort={sort} onSort={onSort} className="w-16">
+                    회차
+                  </SortHead>
+                  <SortHead k="title" sort={sort} onSort={onSort}>
+                    제목
+                  </SortHead>
+                  <TableHead className="w-14">형식</TableHead>
+                  <SortHead k="duration" sort={sort} onSort={onSort} className="w-20 text-right">
+                    길이
+                  </SortHead>
+                  <TableHead className="w-20">상태</TableHead>
+                  <TableHead className="w-28 text-right">교정</TableHead>
+                  <SortHead k="date" sort={sort} onSort={onSort} className="w-24 text-right">
+                    추가한 날
+                  </SortHead>
                 </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
+              </TableHeader>
+              <TableBody>
+                {rows.map((l) => {
+                  const job = l.last_job
+                  // 처리 기록이 없는 행은 열 화면이 없으므로 누를 수 없게 (포커스·호버 없음)
+                  const open = job != null ? () => onOpen(l, job) : undefined
+                  return (
+                    <TableRow
+                      key={l.id}
+                      tabIndex={open ? 0 : undefined}
+                      className={`h-8 cursor-default ${open ? '' : 'hover:bg-transparent'}`}
+                      onClick={open}
+                      onKeyDown={(e) => open && e.key === 'Enter' && open()}
+                    >
+                      <TableCell className="font-mono text-xs text-muted-foreground">{l.no != null ? String(l.no).padStart(2, '0') : '–'}</TableCell>
+                      <TableCell className="max-w-0 truncate font-medium">{l.title}</TableCell>
+                      <TableCell className="text-muted-foreground">{l.kind === 'video' ? '영상' : '음성'}</TableCell>
+                      <TableCell className="text-right font-mono text-xs text-muted-foreground">{hms(l.duration_s)}</TableCell>
+                      <TableCell>
+                        <Status l={l} />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Progress done={l.corrected} total={l.slides} />
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs text-muted-foreground">{day(l.created_at)}</TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </div>
       )}
 
       {subject && (
@@ -315,10 +340,10 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
                   ) : (
                     '이 과목에는 회차가 없습니다.'
                   )}
-                  {chats.length > 0 && (
+                  {!!chats?.length && (
                     <>
                       {' '}
-                      학습 대화 <span className="font-mono">{chats.length}</span>개는 함께 지워집니다.
+                      학습 대화 <span className="font-mono">{chats?.length}</span>개는 함께 지워집니다.
                     </>
                   )}
                 </DialogDescription>

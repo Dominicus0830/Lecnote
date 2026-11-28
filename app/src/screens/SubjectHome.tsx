@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { errText, postJson, type Chat, type Lecture } from '@/lib/api'
-import { day } from '@/lib/format'
+import { when } from '@/lib/format'
 
 const RECENT = 3
 const ALL = 'all'
@@ -22,11 +22,6 @@ function status(l: Lecture) {
   )
 }
 
-/** "2026-11-28 21:40:02" → 오늘이면 "21:40", 아니면 날짜 */
-function when(s: string) {
-  const today = new Date().toISOString().slice(0, 10)
-  return s.startsWith(today) ? s.slice(11, 16) : day(s)
-}
 
 /** 목록 칸 머리글: 이름 + 오른쪽 작은 버튼 */
 function Head({ title, action, onAction }: { title: string; action: string; onAction: () => void }) {
@@ -43,7 +38,8 @@ function Head({ title, action, onAction }: { title: string; action: string; onAc
 
 type Props = {
   lectures: Lecture[]
-  chats: Chat[]
+  /** null = 아직 불러오는 중 */
+  chats: Chat[] | null
   onOpenLecture: (l: Lecture) => void
   onAddLecture: () => void
   onAllLectures: () => void
@@ -52,8 +48,11 @@ type Props = {
 }
 
 export function SubjectHome({ lectures, chats, onOpenLecture, onAddLecture, onAllLectures, onOpenChat, onNewChat }: Props) {
+  const [allChats, setAllChats] = useState(false)
   const recent = [...lectures].sort((a, b) => (b.no ?? 0) - (a.no ?? 0) || b.id - a.id).slice(0, RECENT)
-  const row = 'flex h-10 w-full items-center gap-3 border-b text-left'
+  const row = 'flex h-10 w-full items-center gap-3 border-b text-left enabled:hover:bg-muted/60 disabled:cursor-default disabled:text-muted-foreground'
+  const noOf = (id: number | null) => lectures.find((l) => l.id === id)?.no
+  const shownChats = chats && (allChats ? chats : chats.slice(0, 6))
   return (
     <div className="grid grid-cols-2 gap-6">
       <section>
@@ -62,7 +61,7 @@ export function SubjectHome({ lectures, chats, onOpenLecture, onAddLecture, onAl
         <ul>
           {recent.map((l) => (
             <li key={l.id}>
-              <button className={`${row} hover:bg-muted/60`} disabled={l.last_job == null} onClick={() => onOpenLecture(l)}>
+              <button className={row} disabled={l.last_job == null} onClick={() => onOpenLecture(l)}>
                 <span className="w-6 font-mono text-xs text-muted-foreground">{l.no != null ? String(l.no).padStart(2, '0') : '–'}</span>
                 <span className="min-w-0 flex-1 truncate">{l.title}</span>
                 <span className="shrink-0 text-muted-foreground">{status(l)}</span>
@@ -79,18 +78,31 @@ export function SubjectHome({ lectures, chats, onOpenLecture, onAddLecture, onAl
 
       <section>
         <Head title="학습 대화" action="새 대화" onAction={onNewChat} />
-        {chats.length === 0 && <p className="py-3 text-muted-foreground">대화가 없습니다. 회차 내용을 묻거나 요약·예상 문제를 만들어 보세요.</p>}
+        {!shownChats && <p className="py-3 text-muted-foreground">불러오는 중입니다.</p>}
+        {chats?.length === 0 && <p className="py-3 text-muted-foreground">대화가 없습니다. 회차 내용을 묻거나 요약·예상 문제를 만들어 보세요.</p>}
         <ul>
-          {chats.slice(0, 6).map((c) => (
-            <li key={c.id}>
-              <button className={`${row} hover:bg-muted/60`} onClick={() => onOpenChat(c.id)}>
-                <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
-                {c.lecture_title && <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground">{c.lecture_title}</span>}
-                <span className="shrink-0 font-mono text-xs text-muted-foreground">{when(c.last_active_at)}</span>
-              </button>
-            </li>
-          ))}
+          {shownChats?.map((c) => {
+            const no = noOf(c.lecture_id)
+            return (
+              <li key={c.id}>
+                <button className={row} onClick={() => onOpenChat(c.id)}>
+                  <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
+                  {c.lecture_id != null && (
+                    <span className="shrink-0 text-xs text-muted-foreground" title={c.lecture_title ?? undefined}>
+                      <span className="font-mono">{no != null ? String(no).padStart(2, '0') : '–'}</span>회차
+                    </span>
+                  )}
+                  <span className="shrink-0 font-mono text-xs text-muted-foreground">{when(c.last_active_at)}</span>
+                </button>
+              </li>
+            )
+          })}
         </ul>
+        {chats && chats.length > 6 && !allChats && (
+          <button className="mt-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => setAllChats(true)}>
+            대화 <span className="font-mono">{chats.length}</span>개 모두 보기
+          </button>
+        )}
       </section>
     </div>
   )
@@ -114,18 +126,28 @@ export function NewChatDialog({
 }) {
   const [scope, setScope] = useState(ALL)
   const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
   const ready = lectures.filter((l) => l.status === 'ready').sort((a, b) => (b.no ?? 0) - (a.no ?? 0))
-  const create = () =>
-    postJson<{ id: number }>('/chats', { subject_id: subjectId, lecture_id: scope === ALL ? null : Number(scope) }).then(
-      (r) => {
-        setScope(ALL)
-        setError(null)
-        onCreated(r.id)
-      },
-      (e) => setError(errText(e)),
-    )
+  const close = () => {
+    setScope(ALL)
+    setError(null)
+    onClose()
+  }
+  const create = () => {
+    setPending(true)
+    postJson<{ id: number }>('/chats', { subject_id: subjectId, lecture_id: scope === ALL ? null : Number(scope) })
+      .then(
+        (r) => {
+          setScope(ALL)
+          setError(null)
+          onCreated(r.id)
+        },
+        (e) => setError(errText(e)),
+      )
+      .finally(() => setPending(false))
+  }
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={open} onOpenChange={(o) => !o && close()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>새 대화</DialogTitle>
@@ -145,12 +167,15 @@ export function NewChatDialog({
             ))}
           </SelectContent>
         </Select>
+        {ready.length < lectures.length && <p className="text-xs text-muted-foreground">처리가 끝난 회차만 고를 수 있습니다.</p>}
         {error && <p className="text-xs text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={close}>
             취소
           </Button>
-          <Button onClick={create}>대화 시작</Button>
+          <Button disabled={pending} onClick={create}>
+            대화 시작
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

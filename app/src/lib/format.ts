@@ -36,3 +36,10 @@ export const roleLabel: Record<Role, string> = {
 }
 
 export const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p
+
+/** "2026-11-28 21:40:02"(DB는 현지 시각) → 오늘이면 "21:40", 아니면 날짜. toISOString은 UTC라 쓰지 않는다 */
+export function when(s: string, now = new Date()) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
+  return s.startsWith(today) ? s.slice(11, 16) : day(s)
+}

@@ -295,7 +295,7 @@ export function Reader({ lecture, no, backLabel, onBack }: Props) {
                       <span className="font-mono text-muted-foreground">{s.no}</span>
                       <span className="min-w-0 flex-1 truncate">{s.title || hms(s.start_s)}</span>
                       {s.corrected && (
-                        <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground">
+                        <span className="size-2 shrink-0 rounded-full bg-muted-foreground">
                           <span className="sr-only">교정됨</span>
                         </span>
                       )}

@@ -183,7 +183,14 @@
 .md pre { background: var(--muted); border-radius: 6px; padding: 12px; overflow-x: auto; }
 .md pre code { padding: 0; background: none; }
 .md table { border-collapse: collapse; font-size: var(--text-sm); width: 100%; }
-.md th, .md td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th, .md td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: normal; }
 .md th { color: var(--muted-foreground); font-weight: 500; }
 .md strong { font-weight: 600; }
 .md a { text-decoration: underline; text-underline-offset: 3px; }
+.md h4, .md h5, .md h6 { font-size: var(--text-read); font-weight: 600; }
+/* 한글 가짜 이탤릭 대신 굵기로 (체크리스트 G16) */
+.md em { font-style: normal; font-weight: 500; }
+.md blockquote { border-left: 1px solid var(--input); padding-left: 12px; color: var(--muted-foreground); }
+.md hr { border: 0; border-top: 1px solid var(--border); }
+/* 쓰는 중: 마지막 블록 끝에 깜빡이지 않는 블록 커서 */
+.md.streaming > :last-child::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 4px; vertical-align: -2px; background: var(--muted-foreground); }

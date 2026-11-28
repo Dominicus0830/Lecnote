@@ -111,7 +111,7 @@ export type Chat = {
   running: boolean
   busy: boolean
 }
-export type ChatMessage = { id: number; role: 'user' | 'assistant' | 'tool' | 'error'; text: string; meta: { name: string; input: string; ok: boolean } | null; created_at: string }
+export type ChatMessage = { id: number; role: 'user' | 'assistant' | 'tool' | 'error' | 'info'; text: string; meta: { name: string; input: string; ok: boolean } | null; created_at: string }
 export type ChatEvent =
   | { chat: number; kind: 'text'; data: { text: string } }
   | { chat: number; kind: 'tool'; data: { id: string; name: string; input: string } }
@@ -119,7 +119,7 @@ export type ChatEvent =
   | { chat: number; kind: 'message'; data: { id: number; text: string } }
   | { chat: number; kind: 'done'; data: { tokens_in: number; tokens_out: number } }
   | { chat: number; kind: 'error'; data: { text: string } }
-  | { chat: number; kind: 'stopped'; data?: undefined }
+  | { chat: number; kind: 'stopped'; data?: { busy: boolean } }
 
 /** 대화 실시간 이벤트 구독. 돌려준 함수로 끊는다 */
 export function watchChat(chat: number, on: (e: ChatEvent) => void): () => void {

@@ -1,7 +1,7 @@
 // ⑦ 학습 대화: 왼쪽 이 과목 대화 목록, 가운데 대화(문서처럼, 도구 호출은 한 줄), 오른쪽 범위·사용량. Claude Code headless를 daemon이 띄운다
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { Children, cloneElement, isValidElement, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -11,59 +11,62 @@ import { del, errText, getJson, patchJson, postJson, watchChat, type Chat as Cha
 
 type Line = ChatMessage & { pending?: boolean; toolId?: string }
 type S = { lines: Line[]; draft: string; busy: boolean; tokens: { in: number; out: number } }
-type A = { t: 'load'; lines: Line[]; busy: boolean; tokens: S['tokens'] } | { t: 'send'; text: string } | { t: 'ev'; e: ChatEvent } | { t: 'fail'; text: string }
+type A =
+  | { t: 'load'; lines: Line[]; draft: string; busy: boolean; tokens: S['tokens'] }
+  | { t: 'send'; text: string }
+  | { t: 'ev'; e: ChatEvent }
+  | { t: 'fail'; text: string }
 
 let tmp = -1
+const line = (role: Line['role'], text: string, extra: Partial<Line> = {}): Line => ({ id: tmp--, role, text, meta: null, created_at: '', ...extra })
+
 function reduce(s: S, a: A): S {
-  if (a.t === 'load') return { ...s, lines: a.lines, busy: a.busy, tokens: a.tokens, draft: '' }
-  if (a.t === 'send') return { ...s, busy: true, lines: [...s.lines, { id: tmp--, role: 'user', text: a.text, meta: null, created_at: '' }] }
-  if (a.t === 'fail') return { ...s, busy: false, lines: [...s.lines, { id: tmp--, role: 'error', text: a.text, meta: null, created_at: '' }] }
+  if (a.t === 'load') return { ...s, lines: a.lines, busy: a.busy, tokens: a.tokens, draft: a.draft }
+  if (a.t === 'send') return { ...s, busy: true, lines: [...s.lines, line('user', a.text)] }
+  if (a.t === 'fail') return { ...s, busy: false, lines: [...s.lines, line('error', a.text)] }
   const e = a.e
   switch (e.kind) {
     case 'text':
       return { ...s, busy: true, draft: s.draft + e.data.text }
     case 'message':
-      return { ...s, draft: '', lines: [...s.lines, { id: e.data.id, role: 'assistant', text: e.data.text, meta: null, created_at: '' }] }
+      return { ...s, draft: '', lines: [...s.lines, { ...line('assistant', e.data.text), id: e.data.id }] }
     case 'tool':
-      return {
-        ...s,
-        draft: '',
-        lines: [...s.lines, { id: tmp--, role: 'tool', text: '', meta: { name: e.data.name, input: e.data.input, ok: true }, created_at: '', pending: true, toolId: e.data.id }],
-      }
+      return { ...s, draft: '', lines: [...s.lines, line('tool', '', { meta: { name: e.data.name, input: e.data.input, ok: true }, pending: true, toolId: e.data.id })] }
     case 'tool_done':
       return { ...s, lines: s.lines.map((l) => (l.toolId === e.data.id ? { ...l, pending: false, meta: l.meta && { ...l.meta, ok: e.data.ok } } : l)) }
     case 'done':
       return { ...s, busy: false, tokens: { in: s.tokens.in + e.data.tokens_in, out: s.tokens.out + e.data.tokens_out } }
     case 'error':
-      return { ...s, busy: false, draft: '', lines: [...s.lines, { id: tmp--, role: 'error', text: e.data.text, meta: null, created_at: '' }] }
-    case 'stopped':
-      return { ...s, busy: false, draft: '', lines: [...s.lines, { id: tmp--, role: 'error', text: '중단했습니다. 다음 메시지를 보내면 이어서 대화합니다.', meta: null, created_at: '' }] }
+      return { ...s, busy: false, draft: '', lines: [...s.lines.map(closeTool), line('error', e.data.text)] }
+    case 'stopped': {
+      // 쓰던 답은 그대로 남기고(daemon도 저장), 중단은 오류가 아니라 회색 한 줄
+      if (!e.data?.busy) return s
+      const kept = s.draft.trim() ? [line('assistant', s.draft)] : []
+      return { ...s, busy: false, draft: '', lines: [...s.lines.map(closeTool), ...kept, line('info', '중단함')] }
+    }
   }
 }
+/** 끝나지 않은 도구 줄은 "중단"으로 닫는다 */
+const closeTool = (l: Line): Line => (l.pending ? { ...l, pending: false, meta: l.meta && { ...l.meta, ok: false } } : l)
 
 const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
-/** 빠른 명령: 입력칸만 채운다 (바로 보내지 않음, PROMPT 10.5) */
-const QUICK = [
-  ['요약', '이 범위 내용을 슬라이드 순서대로 요약해줘. 슬라이드 번호를 붙여서.'],
-  ['핵심 개념', '시험에 나올 만한 핵심 개념을 표로 정리해줘. 개념 | 설명 | 근거 슬라이드.'],
-  ['예상 문제', '예상 문제 5개를 만들어줘. 정답과 근거 슬라이드는 맨 아래에 따로.'],
-] as const
+/** 빠른 명령: 입력칸에 덧붙인다 (바로 보내지 않음, PROMPT 10.5). 과목 범위면 회차별로 */
+const quick = (lecture: boolean) =>
+  [
+    ['요약', lecture ? '이 회차 내용을 슬라이드 순서대로 요약해줘. 슬라이드 번호를 붙여서.' : '이 과목 내용을 회차별로 나눠 요약해줘. 회차와 슬라이드 번호를 붙여서.'],
+    ['핵심 개념', '시험에 나올 만한 핵심 개념을 표로 정리해줘. 개념 | 설명 | 근거(회차·슬라이드).'],
+    ['예상 문제', '예상 문제 5개를 만들어줘. 정답과 근거(회차·슬라이드)는 맨 아래에 따로.'],
+  ] as const
 
-type Props = {
-  chat: number
-  subjectName: string
-  chats: ChatT[]
-  onOpen: (id: number) => void
-  onNew: () => void
-  onBack: () => void
-  /** 대화 목록(제목·시각) 다시 읽기 */
-  onChanged: () => void
-  onDeleted: () => void
-}
+/** 대화 id별 쓰던 입력 (다른 대화로 갔다 와도 남게) */
+const drafts = new Map<number, string>()
+
+/** Claude Code 설치 여부 (한 번 확인해 두고, "다시 확인"으로 비운다) */
+let claudeStatus: Promise<{ installed: boolean }> | null = null
 
 /** 아이콘 버튼 + 이름 툴팁 */
-function Icon({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+function Icon({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -76,60 +79,93 @@ function Icon({ label, onClick, children }: { label: string; onClick: () => void
   )
 }
 
-/** Claude Code 설치 여부 (앱 실행 중 한 번만 확인) */
-let claudeStatus: Promise<{ installed: boolean; version?: string }> | null = null
+type Props = {
+  chat: number
+  subjectName: string
+  /** null = 아직 불러오는 중 */
+  chats: ChatT[] | null
+  onOpen: (id: number) => void
+  onNew: () => void
+  onBack: () => void
+  /** 대화 목록(제목·시각·실행 점) 다시 읽기 */
+  onChanged: () => void
+  onDeleted: () => void
+}
 
 export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged, onDeleted }: Props) {
+  const [s, dispatch] = useReducer(reduce, { lines: [], draft: '', busy: false, tokens: { in: 0, out: 0 } })
+  const [text, setTextRaw] = useState(() => drafts.get(chat) ?? '')
+  const [error, setError] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState('')
   const [deleting, setDeleting] = useState(false)
   const [installed, setInstalled] = useState(true)
-  const [s, dispatch] = useReducer(reduce, { lines: [], draft: '', busy: false, tokens: { in: 0, out: 0 } })
-  const [text, setText] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const end = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const atBottom = useRef(true)
   const input = useRef<HTMLTextAreaElement>(null)
-  const info = chats.find((c) => c.id === chat)
+  const cancelRename = useRef(false)
+  const info = chats?.find((c) => c.id === chat)
 
-  useEffect(() => {
-    claudeStatus ??= getJson<{ installed: boolean }>('/claude/status')
-    claudeStatus.then((r) => setInstalled(r.installed), () => {})
-  }, [])
+  const setText = (v: string | ((t: string) => string)) =>
+    setTextRaw((t) => {
+      const n = typeof v === 'function' ? v(t) : v
+      drafts.set(chat, n)
+      return n
+    })
 
-  const rename = async () => {
-    setRenaming(false)
-    if (!name.trim() || name.trim() === info?.title) return
-    try {
-      await patchJson(`/chats/${chat}`, { title: name })
-      onChanged()
-    } catch (e) {
-      setError(errText(e))
-    }
-  }
-
-  useEffect(() => {
-    getJson<{ chat: ChatT; messages: ChatMessage[] }>(`/chats/${chat}`).then(
-      (r) => dispatch({ t: 'load', lines: r.messages, busy: r.chat.busy, tokens: { in: r.chat.tokens_in, out: r.chat.tokens_out } }),
-      (e) => setError(errText(e)),
+  const load = () =>
+    getJson<{ chat: ChatT; messages: ChatMessage[]; draft: string }>(`/chats/${chat}`).then(
+      (r) => {
+        setLoadFailed(false)
+        dispatch({ t: 'load', lines: r.messages, draft: r.draft, busy: r.chat.busy, tokens: { in: r.chat.tokens_in, out: r.chat.tokens_out } })
+      },
+      (e) => {
+        setLoadFailed(true)
+        setError(`대화를 불러오지 못했습니다. ${errText(e)}`)
+      },
     )
+
+  useEffect(() => {
+    load()
     return watchChat(chat, (e) => {
       dispatch({ t: 'ev', e })
-      if (e.kind === 'done' || e.kind === 'message') onChanged()
+      if (e.kind !== 'text' && e.kind !== 'tool' && e.kind !== 'tool_done') onChanged()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat])
 
-  // 새 줄이 생기면 아래로 (사용자가 위를 읽는 중이어도 답이 끝나면 한 번)
-  // 중괄호 필수: 최신 Chromium의 scrollIntoView는 Promise를 돌려줘서 그대로 반환하면 React가 정리 함수로 착각한다
+  const checkClaude = () => {
+    claudeStatus ??= getJson<{ installed: boolean }>('/claude/status')
+    claudeStatus.then((r) => setInstalled(r.installed), () => {})
+  }
+  useEffect(checkClaude, [])
+
+  // 바닥 근처를 보고 있을 때만 새 글을 따라 내려간다 (위를 읽는 중이면 그대로)
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' })
-  }, [s.lines.length, s.busy])
+    if (atBottom.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
+  }, [s.lines.length, s.draft, s.busy])
+
+  const rename = async () => {
+    setRenaming(false)
+    if (cancelRename.current) return
+    if (!name.trim() || name.trim() === info?.title) return
+    try {
+      await patchJson(`/chats/${chat}`, { title: name })
+      setError(null)
+      onChanged()
+    } catch (e) {
+      setError(`이름을 바꾸지 못했습니다. ${errText(e)}`)
+    }
+  }
 
   const send = async (t = text) => {
     const v = t.trim()
     if (!v || s.busy) return
     setText('')
+    atBottom.current = true
     dispatch({ t: 'send', text: v })
+    input.current?.focus()
     try {
       await postJson(`/chats/${chat}/messages`, { text: v })
       onChanged()
@@ -137,38 +173,26 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
       dispatch({ t: 'fail', text: errText(e) })
     }
   }
+  const stop = () => postJson(`/chats/${chat}/stop`, {}).catch((e) => setError(`중단하지 못했습니다. ${errText(e)}`))
   const lastUser = [...s.lines].reverse().find((l) => l.role === 'user')
+  const scope = info?.lecture_title ?? `${subjectName} 전체`
+
+  // 같은 쪽이 이어 말하면 이름표는 한 번 (도구 줄은 Claude 쪽)
+  const who = (l: Line) => (l.role === 'user' ? '나' : l.role === 'assistant' || l.role === 'tool' ? 'Claude' : null)
 
   return (
     <div className="grid h-full grid-cols-[220px_minmax(0,1fr)_240px]">
-      <aside className="flex min-h-0 flex-col border-r">
+      <aside className="flex min-h-0 flex-col border-r bg-surface">
         <div className="flex h-12 shrink-0 items-center gap-1 border-b px-2">
-          <Button variant="ghost" size="icon-sm" aria-label={`${subjectName}(으)로 돌아가기`} onClick={onBack}>
+          <Icon label={`${subjectName}(으)로 돌아가기`} onClick={onBack}>
             <ArrowLeft strokeWidth={1.75} />
-          </Button>
+          </Icon>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{subjectName}</span>
-          <Button variant="ghost" size="icon-sm" aria-label="새 대화" onClick={onNew}>
+          <Icon label="새 대화" onClick={onNew}>
             <Plus strokeWidth={1.75} />
-          </Button>
+          </Icon>
         </div>
-        <ol className="min-h-0 flex-1 overflow-auto p-2">
-          {chats.map((c) => (
-            <li key={c.id}>
-              <button
-                className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left ${c.id === chat ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}
-                aria-current={c.id === chat ? 'page' : undefined}
-                onClick={() => onOpen(c.id)}
-              >
-                <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
-                {c.busy && (
-                  <span className="size-1.5 shrink-0 rounded-full bg-primary">
-                    <span className="sr-only">답하는 중</span>
-                  </span>
-                )}
-              </button>
-            </li>
-          ))}
-        </ol>
+        <ChatList chats={chats} current={chat} onOpen={onOpen} />
       </aside>
 
       <section className="flex min-h-0 flex-col">
@@ -182,7 +206,10 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter') rename()
-                else if (e.key === 'Escape') setRenaming(false)
+                else if (e.key === 'Escape') {
+                  cancelRename.current = true
+                  setRenaming(false)
+                }
               }}
               onBlur={rename}
               className="h-8 w-80"
@@ -194,6 +221,7 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
             <Icon
               label="이름 바꾸기"
               onClick={() => {
+                cancelRename.current = false
                 setName(info?.title ?? '')
                 setRenaming(true)
               }}
@@ -205,59 +233,97 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
             <Trash2 strokeWidth={1.75} />
           </Icon>
         </div>
-        {!installed && (
-          <p className="border-b px-6 py-2 text-xs text-destructive">
-            Claude Code를 찾을 수 없습니다. 설치한 뒤 터미널에서 <code className="font-mono">claude</code>를 한 번 실행해 로그인하세요.
-          </p>
-        )}
-        <div className="min-h-0 flex-1 overflow-auto">
-          <div className="mx-auto flex max-w-[68ch] flex-col gap-6 px-6 py-6">
-            {error && <p className="text-destructive">대화를 불러오지 못했습니다. {error}</p>}
-            {s.lines.length === 0 && !s.busy && !error && (
-              <p className="text-muted-foreground">
-                {info?.lecture_title ? `${info.lecture_title} 회차` : `${subjectName} 전체`}에 대해 묻거나, 아래 빠른 명령으로 시작하세요.
-              </p>
+        {(error || !installed) && (
+          <div className="flex shrink-0 items-center gap-3 border-b px-6 py-2 text-xs text-destructive">
+            <span className="flex-1">
+              {error ?? (
+                <>
+                  Claude Code를 찾을 수 없습니다. 설치한 뒤 터미널에서 <code className="font-mono">claude</code>를 한 번 실행해 로그인하세요.
+                </>
+              )}
+            </span>
+            {loadFailed ? (
+              <Button variant="outline" size="sm" onClick={load}>
+                다시 불러오기
+              </Button>
+            ) : !installed && !error ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  claudeStatus = null
+                  checkClaude()
+                }}
+              >
+                다시 확인
+              </Button>
+            ) : (
+              <Button variant="ghost" size="sm" onClick={() => setError(null)}>
+                닫기
+              </Button>
             )}
-            {s.lines.map((l) =>
-              l.role === 'tool' ? (
-                <p key={l.id} className="-mt-4 font-mono text-xs text-muted-foreground">
-                  ▸ {l.meta?.name} {l.meta?.input} {l.pending ? '…' : l.meta?.ok ? '✓' : '✕'}
-                </p>
-              ) : l.role === 'error' ? (
-                <div key={l.id} className="flex items-start gap-3">
-                  <p className="flex-1 text-destructive">{l.text}</p>
-                  {lastUser && l === s.lines[s.lines.length - 1] && (
-                    <Button variant="outline" size="sm" onClick={() => send(lastUser.text)}>
-                      다시 보내기
-                    </Button>
+          </div>
+        )}
+
+        <div
+          ref={scroller}
+          className="min-h-0 flex-1 overflow-auto"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          }}
+        >
+          <div className="text-read mx-auto flex max-w-[68ch] flex-col px-6 py-6">
+            {s.lines.length === 0 && !s.busy && !loadFailed && (
+              <p className="text-muted-foreground">{scope}에 대해 묻거나, 아래 빠른 명령으로 시작하세요.</p>
+            )}
+            {s.lines.map((l, i) => {
+              const w = who(l)
+              const first = w != null && (i === 0 || who(s.lines[i - 1]) !== w)
+              return (
+                <div key={l.id} className={first ? 'mt-6 flex flex-col gap-2 first:mt-0' : 'mt-2 flex flex-col gap-2'}>
+                  {first && <span className="text-xs text-muted-foreground">{w}</span>}
+                  {l.role === 'tool' ? (
+                    <p className="truncate font-mono text-xs text-muted-foreground" title={`${l.meta?.name} ${l.meta?.input}`}>
+                      {l.meta?.name} {l.meta?.input} · {l.pending ? '실행 중' : l.meta?.ok ? '완료' : <span className="text-destructive">실패</span>}
+                    </p>
+                  ) : l.role === 'error' ? (
+                    <div className="flex items-start gap-3">
+                      <p className="flex-1 text-sm text-destructive">{l.text}</p>
+                      {lastUser && i === s.lines.length - 1 && (
+                        <Button variant="outline" size="sm" onClick={() => send(lastUser.text)}>
+                          다시 보내기
+                        </Button>
+                      )}
+                    </div>
+                  ) : l.role === 'info' ? (
+                    <p className="text-xs text-muted-foreground">{l.text}</p>
+                  ) : l.role === 'user' ? (
+                    <p className="break-keep whitespace-pre-wrap">{l.text}</p>
+                  ) : (
+                    <Md text={l.text} />
                   )}
                 </div>
-              ) : (
-                <div key={l.id} className="flex flex-col gap-1">
-                  <span className="text-xs text-muted-foreground">{l.role === 'user' ? '나' : 'Claude'}</span>
-                  {l.role === 'user' ? <p className="text-read break-keep whitespace-pre-wrap">{l.text}</p> : <Md text={l.text} />}
-                </div>
-              ),
-            )}
+              )
+            })}
             {s.busy && (
-              <div className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">Claude</span>
-                {s.draft ? <Md text={s.draft} cursor /> : <span className="text-muted-foreground">자료를 읽는 중입니다…</span>}
+              <div className={who(s.lines[s.lines.length - 1] ?? line('user', '')) === 'Claude' ? 'mt-2' : 'mt-6 flex flex-col gap-2'}>
+                {who(s.lines[s.lines.length - 1] ?? line('user', '')) !== 'Claude' && <span className="text-xs text-muted-foreground">Claude</span>}
+                {s.draft ? <Md text={s.draft} streaming /> : <span className="text-sm text-muted-foreground">답을 준비하는 중입니다</span>}
               </div>
             )}
-            <div ref={end} />
           </div>
         </div>
 
-        <div className="mx-auto flex w-full max-w-[68ch] shrink-0 flex-col gap-2 px-6 pb-6">
+        <div className="mx-auto flex w-full max-w-[68ch] shrink-0 flex-col gap-2 px-6 pb-6 text-read">
           <div className="flex gap-2">
-            {QUICK.map(([label, prompt]) => (
+            {quick(!!info?.lecture_id).map(([label, prompt]) => (
               <Button
                 key={label}
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  setText(prompt)
+                  setText((t) => (t.trim() ? `${t.trimEnd()}\n${prompt}` : prompt))
                   input.current?.focus()
                 }}
               >
@@ -265,33 +331,42 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
               </Button>
             ))}
           </div>
-          <div className="flex flex-col rounded-md border border-input focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring">
+          <div className="flex flex-col rounded-md border border-input has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-offset-2 has-[textarea:focus-visible]:outline-ring">
             <textarea
               ref={input}
               value={text}
               rows={3}
               aria-label="메시지"
-              placeholder="3번 슬라이드에서 헷갈리는 부분을 설명해줘"
-              className="resize-none bg-transparent px-3 py-2 focus-visible:outline-none!"
+              placeholder={info?.lecture_id ? '3번 슬라이드에서 헷갈리는 부분을 설명해줘' : '01회차와 02회차에서 if문 설명이 어떻게 다른지 알려줘'}
+              className="resize-none bg-transparent px-3 py-2 text-base focus-visible:outline-none!"
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && e.ctrlKey && !e.nativeEvent.isComposing) {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Enter' && e.ctrlKey) {
                   e.preventDefault()
                   send()
+                } else if (e.key === 'Escape' && s.busy) {
+                  e.preventDefault()
+                  stop()
                 }
               }}
             />
             <div className="flex items-center justify-end gap-2 px-2 pb-2">
               {s.busy ? (
-                <Button variant="outline" size="sm" onClick={() => postJson(`/chats/${chat}/stop`, {})}>
-                  중단
-                </Button>
+                <>
+                  <span className="text-xs text-muted-foreground">
+                    <kbd>Esc</kbd>
+                  </span>
+                  <Button variant="outline" size="sm" onClick={stop}>
+                    중단
+                  </Button>
+                </>
               ) : (
                 <>
                   <span className="text-xs text-muted-foreground">
                     <kbd>Ctrl</kbd> <kbd>Enter</kbd>
                   </span>
-                  <Button size="sm" onClick={() => send()}>
+                  <Button size="sm" disabled={!text.trim()} onClick={() => send()}>
                     보내기
                   </Button>
                 </>
@@ -301,19 +376,20 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
         </div>
       </section>
 
-      <aside className="flex min-h-0 flex-col gap-4 overflow-auto border-l p-4 text-xs">
+      <aside className="flex min-h-0 flex-col gap-4 overflow-auto border-l bg-surface p-4 text-xs">
         <section className="flex flex-col gap-1">
           <h2 className="text-muted-foreground">범위</h2>
-          <p className="text-sm">{info?.lecture_title ?? `${subjectName} 전체`}</p>
+          <p className="text-sm">{scope}</p>
         </section>
         <section className="flex flex-col gap-1">
-          <h2 className="text-muted-foreground">사용량</h2>
+          <h2 className="text-muted-foreground">누적 사용량 (캐시 포함)</h2>
           <p className="text-sm">
             입력 <span className="font-mono">{k(s.tokens.in)}</span> · 출력 <span className="font-mono">{k(s.tokens.out)}</span>
           </p>
         </section>
         <p className="mt-auto text-muted-foreground">Claude는 이 범위의 노트만 lecnote 도구로 읽습니다. 파일 수정이나 인터넷 검색은 하지 않습니다.</p>
       </aside>
+
       <Dialog open={deleting} onOpenChange={setDeleting}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -330,11 +406,12 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
                 del(`/chats/${chat}`).then(
                   () => {
                     setDeleting(false)
+                    drafts.delete(chat)
                     onDeleted()
                   },
                   (e) => {
                     setDeleting(false)
-                    setError(errText(e))
+                    setError(`대화를 삭제하지 못했습니다. ${errText(e)}`)
                   },
                 )
               }
@@ -348,13 +425,93 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
   )
 }
 
-/** Claude 답: 마크다운(표, 코드). 쓰는 중이면 끝에 블록 커서 */
-function Md({ text, cursor }: { text: string; cursor?: boolean }) {
+/** 대화 목록: 과목 전체 대화와 회차별 대화를 묶는다. 답하는 중이면 회색 점 */
+function ChatList({ chats, current, onOpen }: { chats: ChatT[] | null; current: number; onOpen: (id: number) => void }) {
+  if (!chats) return <p className="p-3 text-muted-foreground">불러오는 중입니다.</p>
+  const groups = new Map<string, ChatT[]>()
+  for (const c of chats) {
+    const g = c.lecture_title ?? '과목 전체'
+    groups.set(g, [...(groups.get(g) ?? []), c])
+  }
   return (
-    <div className="md text-read break-keep">
-      <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
-      {/* 깜빡임 없는 고정 블록 커서 (pulse 금지, 체크리스트 G19) */}
-      {cursor && <span className="ml-0.5 inline-block h-4 w-2 translate-y-0.5 bg-muted-foreground" aria-hidden />}
+    <div className="min-h-0 flex-1 overflow-auto p-3">
+      {[...groups].map(([g, cs]) => (
+        <section key={g} className="mb-3">
+          <h2 className="truncate px-2 pb-1 text-xs text-muted-foreground">{g}</h2>
+          <ol className="flex flex-col gap-1">
+            {cs.map((c) => (
+              <li key={c.id}>
+                <button
+                  className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left ${c.id === current ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`}
+                  aria-current={c.id === current ? 'page' : undefined}
+                  onClick={() => onOpen(c.id)}
+                >
+                  <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
+                  {c.busy && (
+                    <span className="size-2 shrink-0 rounded-full bg-muted-foreground">
+                      <span className="sr-only">답하는 중</span>
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ))}
+    </div>
+  )
+}
+
+/** 마크다운 문단·칸 안의 `[?단어]`(확정하지 못한 단어)를 점선 밑줄로. 코드 블록은 건드리지 않음 */
+function unsure(children: ReactNode): ReactNode {
+  return Children.map(children, (c) => {
+    if (typeof c === 'string') {
+      const parts = c.split(/(\[\?[^\]]*\])/)
+      return parts.length === 1
+        ? c
+        : parts.map((p, i) =>
+            p.startsWith('[?') ? (
+              <span key={i} className="underline decoration-lowconf decoration-dotted decoration-[1.5px] underline-offset-[3px]" title="확정하지 못한 단어">
+                {p.slice(2, -1).trim()}
+              </span>
+            ) : (
+              p
+            ),
+          )
+    }
+    if (isValidElement<{ children?: ReactNode }>(c) && c.type !== 'code') return cloneElement(c, undefined, unsure(c.props.children))
+    return c
+  })
+}
+
+const md: Components = {
+  p: ({ children }) => <p>{unsure(children)}</p>,
+  li: ({ children }) => <li>{unsure(children)}</li>,
+  td: ({ children }) => <td>{unsure(children)}</td>,
+  th: ({ children }) => <th>{unsure(children)}</th>,
+  // 넓은 표는 가로 스크롤
+  table: ({ children }) => (
+    <div className="overflow-x-auto">
+      <table>{children}</table>
+    </div>
+  ),
+  // 링크는 앱 창을 벗어나지 않게 글자로만 (주소는 툴팁)
+  a: ({ children, href }) => (
+    <span className="underline underline-offset-[3px]" title={href}>
+      {children}
+    </span>
+  ),
+  // 원격 이미지는 불러오지 않는다
+  img: ({ alt }) => <span className="text-muted-foreground">[이미지: {alt}]</span>,
+}
+
+/** Claude 답: 마크다운(표, 코드). 쓰는 중이면 마지막 블록 끝에 고정 커서 (CSS .md.streaming) */
+function Md({ text, streaming }: { text: string; streaming?: boolean }) {
+  return (
+    <div className={`md break-keep ${streaming ? 'streaming' : ''}`}>
+      <Markdown remarkPlugins={[remarkGfm]} components={md}>
+        {text}
+      </Markdown>
     </div>
   )
 }

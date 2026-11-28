@@ -42,6 +42,8 @@ pub struct Chats {
     pub tx: broadcast::Sender<ChatEv>,
     store: Arc<Mutex<Store>>,
     next_gen: Arc<Mutex<u64>>,
+    /// 답하는 중인 글 (아직 저장 전). 화면에 다시 들어오면 이어 보이고, 중단하면 저장한다
+    drafts: Arc<Mutex<HashMap<i64, String>>>,
 }
 
 /// 세션 범위 안내문 (PROMPT 10.4)
@@ -76,7 +78,7 @@ pub fn uuid4() -> String {
 
 impl Chats {
     pub fn new(store: Arc<Mutex<Store>>) -> Self {
-        let c = Self { procs: Arc::default(), tx: broadcast::channel(1024).0, store, next_gen: Arc::default() };
+        let c = Self { procs: Arc::default(), tx: broadcast::channel(1024).0, store, next_gen: Arc::default(), drafts: Arc::default() };
         // 10분 넘게 말이 없는 대화는 프로세스를 내린다. 다음 메시지 때 --resume으로 다시 뜬다.
         let me = c.clone();
         tokio::spawn(async move {
@@ -97,17 +99,22 @@ impl Chats {
         self.procs.lock().unwrap().iter().map(|(k, p)| (*k, p.busy)).collect()
     }
 
-    /// 사용자 메시지 저장 → 프로세스(없으면 띄움)에 전달
+    pub fn draft(&self, chat: i64) -> String {
+        self.drafts.lock().unwrap().get(&chat).cloned().unwrap_or_default()
+    }
+
+    /// 프로세스(없으면 띄움)에 전달하고, 전달에 성공하면 사용자 메시지 저장
+    /// (실패한 메시지가 기록에 남아 다시 보낼 때 두 번 보이지 않게)
     pub async fn send(&self, chat: i64, text: &str) -> Result<(), String> {
-        {
+        let save = || -> Result<(), String> {
             let s = self.store.lock().unwrap();
             let info = s.chats(None, Some(chat)).map_err(|e| e.to_string())?.pop().ok_or("대화 없음")?;
             if info.title.is_empty() {
                 let t: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
                 s.set_chat_title(chat, &t).map_err(|e| e.to_string())?;
             }
-            s.add_message(chat, "user", text, None).map_err(|e| e.to_string())?;
-        }
+            s.add_message(chat, "user", text, None).map(|_| ()).map_err(|e| e.to_string())
+        };
         let line = json!({ "type": "user", "message": { "role": "user", "content": text } }).to_string() + "\n";
         // 살아 있던 프로세스가 그새 죽었으면 쓰기가 실패한다 → 한 번 새로 띄워 다시 쓴다
         for _ in 0..2 {
@@ -124,18 +131,25 @@ impl Chats {
             let mut w = stdin.lock().await;
             let ok = w.write_all(line.as_bytes()).await.is_ok() && w.flush().await.is_ok();
             if ok {
-                return Ok(());
+                return save();
             }
             self.procs.lock().unwrap().remove(&chat);
         }
         Err("Claude Code에 메시지를 보내지 못했습니다.".into())
     }
 
-    /// 답하는 중이면 멈춘다 (프로세스 종료, 다음 메시지 때 --resume)
+    /// 답하는 중이면 멈춘다 (프로세스 종료, 다음 메시지 때 --resume). 쓰던 답은 그대로 남기고 "중단함" 표시를 저장
     pub fn stop(&self, chat: i64) {
-        if self.procs.lock().unwrap().remove(&chat).is_some() {
-            self.emit(chat, "stopped", Value::Null);
+        let Some(p) = self.procs.lock().unwrap().remove(&chat) else { return };
+        let draft = self.drafts.lock().unwrap().remove(&chat).unwrap_or_default();
+        if p.busy {
+            let s = self.store.lock().unwrap();
+            if !draft.trim().is_empty() {
+                let _ = s.add_message(chat, "assistant", &draft, None);
+            }
+            let _ = s.add_message(chat, "info", "중단함", None);
         }
+        self.emit(chat, "stopped", json!({ "busy": p.busy }));
     }
 
     fn spawn(&self, chat: i64) -> Result<(), String> {
@@ -248,7 +262,9 @@ impl Chats {
     fn handle(&self, chat: i64, v: &Value, tools: &mut HashMap<String, (String, String)>) {
         match v["type"].as_str() {
             Some("stream_event") if v["event"]["delta"]["type"] == "text_delta" => {
-                self.emit(chat, "text", json!({ "text": v["event"]["delta"]["text"] }));
+                let t = v["event"]["delta"]["text"].as_str().unwrap_or("");
+                self.drafts.lock().unwrap().entry(chat).or_default().push_str(t);
+                self.emit(chat, "text", json!({ "text": t }));
             }
             Some("assistant") => {
                 for b in v["message"]["content"].as_array().into_iter().flatten() {
@@ -258,6 +274,7 @@ impl Chats {
                             if text.trim().is_empty() {
                                 continue;
                             }
+                            self.drafts.lock().unwrap().remove(&chat);
                             let id = self.store.lock().unwrap().add_message(chat, "assistant", text, None).unwrap_or(0);
                             self.emit(chat, "message", json!({ "id": id, "text": text }));
                         }
@@ -287,6 +304,7 @@ impl Chats {
                 }
             }
             Some("result") => {
+                self.drafts.lock().unwrap().remove(&chat);
                 if let Some(x) = self.procs.lock().unwrap().get_mut(&chat) {
                     x.busy = false;
                     x.last = Instant::now();
@@ -354,7 +372,15 @@ pub struct NewChat {
 }
 
 pub async fn create(State(app): State<App>, Json(b): Json<NewChat>) -> Res<Json<Value>> {
-    let id = app.store.lock().unwrap().add_chat(b.subject_id, b.lecture_id, b.title.trim(), &uuid4()).map_err(ise)?;
+    let s = app.store.lock().unwrap();
+    // 회차 범위면 그 회차가 이 과목 소속이어야 한다 (다른 과목 노트가 범위에 섞이지 않게)
+    if let Some(l) = b.lecture_id {
+        let owner: Option<i64> = s.conn.query_row("SELECT subject_id FROM lectures WHERE id = ?1", [l], |r| r.get(0)).map_err(ise)?;
+        if owner != Some(b.subject_id) {
+            return Err((StatusCode::BAD_REQUEST, "이 과목의 회차가 아닙니다.".into()));
+        }
+    }
+    let id = s.add_chat(b.subject_id, b.lecture_id, b.title.trim(), &uuid4()).map_err(ise)?;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -364,7 +390,7 @@ pub async fn get(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>
         let c = s.chats(None, Some(id)).map_err(ise)?.pop().ok_or((StatusCode::NOT_FOUND, "대화 없음".into()))?;
         (c, s.messages(id).map_err(ise)?)
     };
-    Ok(Json(json!({ "chat": with_state(&app, c), "messages": m })))
+    Ok(Json(json!({ "chat": with_state(&app, c), "messages": m, "draft": app.chats.draft(id) })))
 }
 
 #[derive(Deserialize)]
