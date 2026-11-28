@@ -110,6 +110,11 @@ CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY, quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
   kind TEXT NOT NULL, level TEXT, stem TEXT NOT NULL, choices TEXT, answer TEXT NOT NULL, explanation TEXT NOT NULL,
   lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER, concept TEXT);
+-- 학습 노트: kind summary(개념 단위 요약) | map(Mermaid 개념도). 본문은 마크다운. Claude가 만들고 앱은 읽기·삭제만
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  author TEXT NOT NULL, created_at INTEGER NOT NULL);
 -- 풀이 기록. 문항의 마지막 기록이 틀림이면 \"틀린 문항\"
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
@@ -389,6 +394,36 @@ pub struct Progress {
     pub lectures: Vec<LectureProgress>,
     /// 약한 순 ((틀림+1)/(전체+2) 높은 것 먼저)
     pub concepts: Vec<ConceptStat>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Note {
+    pub id: i64,
+    pub subject_id: i64,
+    pub lecture_id: Option<i64>,
+    pub lecture_no: Option<i64>,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub created_at: i64,
+}
+
+const NOTE_COLS: &str = "SELECT n.id, n.subject_id, n.lecture_id, l.no, n.kind, n.title, n.body, n.author, n.created_at
+    FROM notes n LEFT JOIN lectures l ON l.id = n.lecture_id";
+
+fn note_row(r: &rusqlite::Row) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: r.get(0)?,
+        subject_id: r.get(1)?,
+        lecture_id: r.get(2)?,
+        lecture_no: r.get(3)?,
+        kind: r.get(4)?,
+        title: r.get(5)?,
+        body: r.get(6)?,
+        author: r.get(7)?,
+        created_at: r.get(8)?,
+    })
 }
 
 pub fn unix_now() -> i64 {
@@ -790,6 +825,27 @@ impl Store {
         let score = |s: &ConceptStat| (s.wrong_questions + s.again_cards + 1) as f64 / (s.questions + s.cards + 2) as f64;
         concepts.sort_by(|a, b| score(b).total_cmp(&score(a)).then_with(|| a.name.cmp(&b.name)));
         Ok(Progress { cards, due: upcoming_7d[0], upcoming_7d, questions, attempted, correct, lectures, concepts })
+    }
+
+    pub fn add_note(&self, subject: i64, lecture: Option<i64>, kind: &str, title: &str, body: &str, author: &str) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO notes (subject_id, lecture_id, kind, title, body, author, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![subject, lecture, kind, title.trim(), body.trim(), author, unix_now()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 과목의 노트 (최근 먼저)
+    pub fn notes(&self, subject: i64) -> rusqlite::Result<Vec<Note>> {
+        self.conn.prepare(&format!("{NOTE_COLS} WHERE n.subject_id = ?1 ORDER BY n.id DESC"))?.query_map([subject], note_row)?.collect()
+    }
+
+    pub fn note(&self, id: i64) -> rusqlite::Result<Option<Note>> {
+        self.conn.query_row(&format!("{NOTE_COLS} WHERE n.id = ?1"), [id], note_row).optional()
+    }
+
+    pub fn delete_note(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM notes WHERE id = ?1", [id]).map(|_| ())
     }
 
     pub fn delete_quiz(&self, id: i64) -> rusqlite::Result<()> {
@@ -1299,6 +1355,23 @@ mod tests {
         assert_eq!(p.concepts[2].wrong_questions, 0);
         assert_eq!(s.wrong_questions(subj, Some("while 조건")).unwrap().len(), 1, "개념으로 좁힌 틀린 문항");
         assert!(s.wrong_questions(subj, Some("포인터")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notes_store_and_cascade() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let lec = s.upsert_lecture("5주차", "a", "h", "video").unwrap();
+        s.set_subject(lec, Some("C++")).unwrap();
+        let a = s.add_note(subj, Some(lec), "summary", " 5주차 요약 ", "## 제어문\n- if", "claude").unwrap();
+        let b = s.add_note(subj, None, "map", "개념도", "```mermaid\ngraph LR\nA-->|선택|B\n```", "claude").unwrap();
+        let ns = s.notes(subj).unwrap();
+        assert_eq!(ns.iter().map(|n| n.id).collect::<Vec<_>>(), [b, a], "최근 먼저");
+        assert_eq!((ns[1].title.as_str(), ns[1].lecture_no), ("5주차 요약", Some(1)));
+        s.delete_note(b).unwrap();
+        assert!(s.note(b).unwrap().is_none());
+        s.delete_subject(subj).unwrap();
+        assert!(s.note(a).unwrap().is_none(), "과목을 지우면 노트도 지워짐");
     }
 
     #[test]

@@ -207,3 +207,16 @@ export type Progress = {
 export const weakCount = (c: ConceptStat) => c.wrong_questions + c.again_cards
 /** 개념의 틀린 비율 (0~1), 표시용 */
 export const weakRate = (c: ConceptStat) => weakCount(c) / Math.max(1, c.questions + c.cards)
+
+/** 학습 노트: summary(요약) | map(Mermaid 개념도). body는 마크다운 */
+export type Note = {
+  id: number
+  subject_id: number
+  lecture_id: number | null
+  lecture_no: number | null
+  kind: 'summary' | 'map'
+  title: string
+  body: string
+  author: 'user' | 'claude'
+  created_at: number
+}

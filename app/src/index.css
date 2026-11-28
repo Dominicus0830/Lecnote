@@ -199,3 +199,7 @@
 .md hr { border: 0; border-top: 1px solid var(--border); }
 /* 쓰는 중: 마지막 블록 끝에 깜빡이지 않는 블록 커서 */
 .md.streaming > :last-child::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 4px; vertical-align: -2px; background: var(--muted-foreground); }
+
+/* 개념도: 관계 라벨 가리기 (빈 지도 회상 → 공개, 연구 문서 D.3) */
+.hide-edge-labels .mermaid-figure .edgeLabel { visibility: hidden; }
+.mermaid-figure svg { max-width: none; height: auto; }

@@ -1,4 +1,4 @@
-// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드 / 퀴즈 / 진도)
+// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드 / 퀴즈 / 노트 / 진도)
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -11,6 +11,7 @@ import { del, errText, isTauri, patchJson, type Chat, type Lecture, type Subject
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
 import { Cards } from './Cards'
+import { Notes } from './Notes'
 import { Progress as ProgressTab } from './Progress'
 import { Quizzes, type QuizSource } from './Quizzes'
 import { SubjectHome } from './SubjectHome'
@@ -82,13 +83,14 @@ type Props = {
   onTab: (t: Tab) => void
   onReview: () => void
   onQuiz: (s: QuizSource) => void
+  onNote: (id: number) => void
 }
 
-export type Tab = 'home' | 'sessions' | 'cards' | 'quiz' | 'progress'
-const TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz', 'progress']
-const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', progress: '진도' }
+export type Tab = 'home' | 'sessions' | 'cards' | 'quiz' | 'notes' | 'progress'
+const TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz', 'notes', 'progress']
+const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', progress: '진도' }
 
-export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onQuiz }: Props) {
+export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onQuiz, onNote }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
   const tab: Tab = subject ? tab0 : 'sessions'
   const [q, setQ] = useState('')
@@ -268,6 +270,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {subject && tab === 'quiz' && (
         <div role="tabpanel" id="panel-quiz" aria-labelledby="tab-quiz">
           <Quizzes subjectId={subject.id} onRun={onQuiz} />
+        </div>
+      )}
+
+      {subject && tab === 'notes' && (
+        <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes">
+          <Notes subjectId={subject.id} onOpen={onNote} />
         </div>
       )}
 

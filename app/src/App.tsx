@@ -1,10 +1,11 @@
-// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습, 퀴즈 풀이). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
+// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습, 퀴즈 풀이, 노트). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, type Chat as ChatT, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { Chat } from '@/screens/Chat'
 import { Processing } from '@/screens/Processing'
 import { Reader } from '@/screens/Reader'
+import { NoteView } from '@/screens/Notes'
 import { QuizRun } from '@/screens/QuizRun'
 import type { QuizSource } from '@/screens/Quizzes'
 import { Review } from '@/screens/Review'
@@ -33,6 +34,7 @@ export default function App() {
   const [newChat, setNewChat] = useState(false)
   const [review, setReview] = useState(false)
   const [quiz, setQuiz] = useState<QuizSource | null>(null)
+  const [note, setNote] = useState<number | null>(null)
 
   const load = () =>
     Promise.all([getJson<SubjectT[]>('/subjects'), getJson<Lecture[]>('/lectures')]).then(
@@ -65,6 +67,7 @@ export default function App() {
     setChat(null)
     setReview(false)
     setQuiz(null)
+    setNote(null)
     localStorage.setItem(LAST, String(s))
   }
 
@@ -108,7 +111,7 @@ export default function App() {
   return (
     <div className="flex h-dvh">
       {/* 리더는 읽기에 집중: 과목 목록을 접어 가운데 본문 폭을 확보한다 */}
-      {!job?.read && chat == null && !review && !quiz && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
+      {!job?.read && chat == null && !review && !quiz && note == null && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (
@@ -127,7 +130,9 @@ export default function App() {
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-auto">
-          {quiz && subject ? (
+          {note != null && subject ? (
+            <NoteView key={note} id={note} subjectName={subject.name} onBack={() => setNote(null)} />
+          ) : quiz && subject ? (
             <QuizRun key={'quiz' in quiz ? `q${quiz.quiz}` : `wrong-${quiz.concept ?? ''}`} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />
           ) : review && subject ? (
             <Review
@@ -196,6 +201,7 @@ export default function App() {
               onTab={(t) => subjectId != null && setTabs((m) => ({ ...m, [subjectId]: t }))}
               onReview={() => setReview(true)}
               onQuiz={setQuiz}
+              onNote={setNote}
             />
           )}
         </div>

@@ -3,6 +3,7 @@ import { Children, cloneElement, isValidElement, useEffect, useReducer, useRef, 
 import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { Mermaid } from '@/components/Mermaid'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -54,7 +55,8 @@ const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 /** 빠른 명령: 입력칸에 덧붙인다 (바로 보내지 않음, PROMPT 10.5). 과목 범위면 회차별로 */
 const quick = (lecture: boolean) =>
   [
-    ['요약', lecture ? '이 회차 내용을 슬라이드 순서대로 요약해줘. 슬라이드 번호를 붙여서.' : '이 과목 내용을 회차별로 나눠 요약해줘. 회차와 슬라이드 번호를 붙여서.'],
+    ['요약 노트', lecture ? '이 회차 요약 노트를 만들어 저장해줘.' : '이 과목 전체 요약 노트를 만들어 저장해줘. 회차를 넘나드는 개념 단위로.'],
+    ['개념도', lecture ? '이 회차 개념도를 만들어 저장해줘.' : '이 과목 전체 개념도를 만들어 저장해줘.'],
     ['핵심 개념', '시험에 나올 만한 핵심 개념을 표로 정리해줘. 개념 | 설명 | 근거(회차·슬라이드).'],
     ['퀴즈 만들기', lecture ? '이 회차로 확인 퀴즈 5문항을 만들어 저장해줘.' : '이 과목 전체로 확인 퀴즈 8문항을 만들어 저장해줘.'],
     ['카드 만들기', lecture ? '이 회차 핵심을 암기 카드 10장으로 만들어 저장해줘.' : '이 과목 핵심을 암기 카드 15장으로 만들어 저장해줘.'],
@@ -504,6 +506,12 @@ const md: Components = {
   ),
   // 원격 이미지는 불러오지 않는다
   img: ({ alt }) => <span className="text-muted-foreground">[이미지: {alt}]</span>,
+  // ```mermaid 블록은 도식으로 (개념도)
+  pre: ({ children }) => {
+    const c = Children.only(children)
+    if (isValidElement<{ className?: string; children?: ReactNode }>(c) && c.props.className?.includes('language-mermaid')) return <Mermaid code={String(c.props.children ?? '').trim()} />
+    return <pre>{children}</pre>
+  },
 }
 
 /** Claude 답: 마크다운(표, 코드). 쓰는 중이면 마지막 블록 끝에 고정 커서 (CSS .md.streaming) */

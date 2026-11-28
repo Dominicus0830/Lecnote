@@ -1,0 +1,93 @@
+// 학습 노트 HTTP 핸들러: 목록/조회/저장(MCP)/삭제. 요약(summary)과 Mermaid 개념도(map)
+
+use crate::App;
+use crate::cards::{Res, bad, ise, lecture_in, resolve_subject};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use lecnote_core::Note;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const MAX_TITLE: usize = 100;
+const MAX_BODY: usize = 100_000;
+
+/// 노트 검사. 개념도는 mermaid 블록이 있어야 하고, 설정을 바꾸는 init 지시문은 받지 않는다(securityLevel 우회 방지)
+pub fn validate(kind: &str, title: &str, body: &str) -> Result<(), String> {
+    if title.trim().is_empty() || title.chars().count() > MAX_TITLE {
+        return Err(format!("제목이 비었거나 {MAX_TITLE}자를 넘습니다."));
+    }
+    if body.trim().is_empty() || body.chars().count() > MAX_BODY {
+        return Err(format!("본문이 비었거나 {MAX_BODY}자를 넘습니다."));
+    }
+    if body.contains("%%{") {
+        return Err("Mermaid 설정 지시문(%%{ … }%%)은 쓸 수 없습니다.".into());
+    }
+    match kind {
+        "summary" => Ok(()),
+        "map" if body.contains("```mermaid") => Ok(()),
+        "map" => Err("개념도(map)는 ```mermaid 블록이 필요합니다.".into()),
+        _ => Err(format!("알 수 없는 kind입니다: {kind} (summary 또는 map)")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SubjectQ {
+    subject: i64,
+}
+
+pub async fn list(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<Json<Vec<Note>>> {
+    app.store.lock().unwrap().notes(q.subject).map(Json).map_err(ise)
+}
+
+pub async fn get(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Note>> {
+    app.store.lock().unwrap().note(id).map_err(ise)?.map(Json).ok_or((StatusCode::NOT_FOUND, "노트가 없습니다.".into()))
+}
+
+#[derive(Deserialize)]
+pub struct AddReq {
+    subject_id: Option<i64>,
+    subject: Option<String>,
+    lecture_id: Option<i64>,
+    kind: String,
+    title: String,
+    body: String,
+    #[serde(default)]
+    author: String,
+}
+
+pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Value>> {
+    validate(&r.kind, &r.title, &r.body).map_err(bad)?;
+    let author = if r.author == "claude" { "claude" } else { "user" };
+    let s = app.store.lock().unwrap();
+    let subject = resolve_subject(&s, r.subject_id, r.subject.as_deref())?;
+    if let Some(l) = r.lecture_id
+        && !lecture_in(&s, l, subject)?
+    {
+        return Err(bad(format!("회차 {l}는 이 과목 회차가 아닙니다.")));
+    }
+    let id = s.add_note(subject, r.lecture_id, &r.kind, &r.title, &r.body, author).map_err(ise)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+pub async fn delete(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    app.store.lock().unwrap().delete_note(id).map_err(ise)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate;
+
+    #[test]
+    fn note_validation() {
+        assert!(validate("summary", "요약", "## 제어문").is_ok());
+        assert!(validate("map", "개념도", "```mermaid\ngraph LR\nA-->B\n```").is_ok());
+        assert!(validate("map", "개념도", "A → B").is_err(), "개념도는 mermaid 블록 필수");
+        assert!(validate("map", "개념도", "```mermaid\n%%{init: {\"securityLevel\": \"loose\"}}%%\ngraph LR\n```").is_err());
+        assert!(validate("summary", " ", "x").is_err());
+        assert!(validate("essay", "t", "x").is_err());
+    }
+}

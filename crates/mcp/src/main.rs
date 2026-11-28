@@ -165,6 +165,19 @@ struct QuestionArg {
     concept: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct SaveNote {
+    /// summary(개념 단위 요약 노트) 또는 map(Mermaid 개념도)
+    kind: String,
+    /// 노트 제목 (예: "05회차 제어문 요약")
+    title: String,
+    /// 마크다운 본문. map은 ```mermaid 블록 + 아래 근거 목록
+    body: String,
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+    /// 다루는 회차 (선택)
+    lecture_id: Option<i64>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct OptSubject {
     /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
     subject: Option<String>,
@@ -378,6 +391,25 @@ impl Lecnote {
         }
         let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "title": a.title, "author": "claude", "questions": a.questions });
         match self.call(Method::POST, "/quizzes", Some(body)).await {
+            Ok(r) => ok(r.text().await.unwrap_or_default()),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "학습 노트 저장. summary: 슬라이드 순서가 아닌 개념 단위 절, 절마다 근거 범위 [슬라이드 #n–#m]·확인 질문 2~3개, 끝에 '헷갈리는 점' 표. map: ```mermaid graph LR 개념도(노드 15개 이하, 간선마다 관계 라벨, accTitle 한 줄) + 바로 아래 근거 줄. 색·스타일·%%{init} 지시문 쓰지 말 것.")]
+    async fn save_note(&self, Parameters(mut a): Parameters<SaveNote>) -> R {
+        let subject = match self.target_subject(a.subject.take()).await {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        if let Scope::Lecture(n) = self.scope {
+            a.lecture_id.get_or_insert(n);
+        }
+        if let Some(l) = a.lecture_id {
+            guard!(self.check(l).await);
+        }
+        let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "kind": a.kind, "title": a.title, "body": a.body, "author": "claude" });
+        match self.call(Method::POST, "/notes", Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }

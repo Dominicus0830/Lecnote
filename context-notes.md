@@ -186,3 +186,10 @@
   - 정렬은 (틀림+1)/(전체+2) 평활 점수 — 표본 1개 100%가 맨 위로 오던 것. 화면 %는 원래 비율 그대로(표본 수를 옆에 표시).
   - 지난 7일 복습 막대는 "무엇을 할지"에 답하지 않아서 앞으로 7일 예정 수로 바꿈. 막대 대신 숫자 칸(작은 차트를 통계 칸에 넣지 않음).
   - list_concepts(MCP): 기존 개념 이름을 보고 같은 이름을 쓰게 → 이름 갈라짐 방지, 약한 개념 재출제({weak_items}, 연구 C.3·G.4).
+
+## M13 요약 노트·개념도 (2026-11-29)
+- Mermaid는 사용자 승인 후 설치. import('mermaid') 동적 로드라 첫 화면 번들에 안 들어감. securityLevel strict(연구 F, loose 금지) + 서버에서 %%{init} 지시문 거절(설정 우회 방지). svg는 strict 모드 DOMPurify 정화 결과를 innerHTML로.
+- 개념도는 관계 라벨을 가린 채 연다(.hide-edge-labels .edgeLabel visibility:hidden): 연구 D.3 "보기만 한 지도 < 직접 떠올린 지도". 노드는 보이고 관계만 가림.
+- 테마: main.tsx가 html.dark를 토글 → MutationObserver로 감지해 neutral/dark 테마로 다시 렌더.
+- 노트는 저장할 때마다 새 행(덮어쓰기 없음). 고치기는 대화에서 다시 만들고 옛것 삭제.
+- 굵게 + 한글 붙음(**…)**이다) 문제는 react-markdown(CommonMark) 규칙. 채팅에도 있던 것이라 이번 범위 밖, 의존성 추가는 사용자 확인 뒤.
