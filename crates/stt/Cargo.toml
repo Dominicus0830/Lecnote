@@ -1,0 +1,13 @@
+[package]
+name = "lecnote-stt"
+edition.workspace = true
+version.workspace = true
+
+[features]
+default = ["vulkan"]
+# AMD GPU(RDNA4)는 CUDA가 없어서 Vulkan 백엔드를 쓴다.
+vulkan = ["whisper-rs/vulkan"]
+
+[dependencies]
+# whisper.cpp 바인딩. 로컬 GPU 음성 인식의 핵심.
+whisper-rs = "0.16"

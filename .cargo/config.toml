@@ -1,0 +1,8 @@
+[build]
+# whisper.cpp Vulkan 셰이더 빌드가 MSBuild MAX_PATH(260자)를 넘어서 짧은 경로로 뺀다.
+target-dir = "E:/ct/lecnote"
+rustflags = ["-C", "target-cpu=native"]
+
+[env]
+# MSBuild 대신 Ninja: tlog 깊은 경로가 없어 MAX_PATH 문제를 피하고 더 빠르다.
+CMAKE_GENERATOR = "Ninja"
