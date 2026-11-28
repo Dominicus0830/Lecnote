@@ -193,3 +193,4 @@
 - 테마: main.tsx가 html.dark를 토글 → MutationObserver로 감지해 neutral/dark 테마로 다시 렌더.
 - 노트는 저장할 때마다 새 행(덮어쓰기 없음). 고치기는 대화에서 다시 만들고 옛것 삭제.
 - 굵게 + 한글 붙음(**…)**이다) 문제는 react-markdown(CommonMark) 규칙. 채팅에도 있던 것이라 이번 범위 밖, 의존성 추가는 사용자 확인 뒤.
+- 한글 굵게: remark-cjk-friendly 2.3.4(사용자 승인, 2026-11-29). [remarkGfm, remarkCjkFriendly] 순서(README 예시). GFM 취소선(~~) 보정은 별도 패키지라 안 넣음(쓸 일 거의 없음).

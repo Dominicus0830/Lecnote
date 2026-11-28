@@ -3,6 +3,7 @@ import { Children, cloneElement, isValidElement, useEffect, useReducer, useRef, 
 import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import remarkCjkFriendly from 'remark-cjk-friendly'
 import { Mermaid } from '@/components/Mermaid'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -514,11 +515,14 @@ const md: Components = {
   },
 }
 
+/** GFM(표) + 한중일 강조 보정: 표준 규칙은 "**대입(assignment)**이다"처럼 괄호 뒤에 한글이 붙으면 굵게를 닫지 못한다 */
+const REMARK = [remarkGfm, remarkCjkFriendly]
+
 /** Claude 답: 마크다운(표, 코드). 쓰는 중이면 마지막 블록 끝에 고정 커서 (CSS .md.streaming) */
 export function Md({ text, streaming }: { text: string; streaming?: boolean }) {
   return (
     <div className={`md break-keep ${streaming ? 'streaming' : ''}`}>
-      <Markdown remarkPlugins={[remarkGfm]} components={md}>
+      <Markdown remarkPlugins={REMARK} components={md}>
         {text}
       </Markdown>
     </div>
