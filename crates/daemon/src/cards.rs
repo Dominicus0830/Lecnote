@@ -27,19 +27,24 @@ const MAX_BATCH: usize = 50;
 pub fn validate(kind: &str, front: &str, back: &str) -> Result<(), String> {
     let (front, back) = (front.trim(), back.trim());
     if front.is_empty() {
-        return Err("앞면이 비었습니다".into());
+        return Err("앞면이 비었습니다.".into());
     }
     if front.chars().count() > MAX_FRONT || back.chars().count() > MAX_BACK {
-        return Err(format!("너무 깁니다 (앞면 {MAX_FRONT}자, 뒷면 {MAX_BACK}자까지)"));
+        return Err(format!("너무 깁니다. 앞면은 {MAX_FRONT}자, 답은 {MAX_BACK}자까지입니다."));
     }
     match kind {
-        "qa" if back.is_empty() => Err("qa 카드는 뒷면(답)이 필요합니다".into()),
+        "qa" if back.is_empty() => Err("질문 · 답 카드(qa)는 답이 필요합니다.".into()),
         "qa" => Ok(()),
         "cloze" => {
-            let ok = front.split("{{").skip(1).any(|p| p.split_once("}}").is_some_and(|(a, _)| !a.trim().is_empty()));
-            if ok { Ok(()) } else { Err("cloze 카드는 앞면에 {{답}} 빈칸이 필요합니다".into()) }
+            let blanks = front.split("{{").skip(1).filter(|p| p.split_once("}}").is_some_and(|(a, _)| !a.trim().is_empty())).count();
+            match blanks {
+                0 => Err("빈칸 카드(cloze)는 가릴 부분을 {{ }}로 감싸야 합니다.".into()),
+                1 => Ok(()),
+                // 카드 하나에 사실 하나 (연구 문서 C.4): 여러 빈칸은 여러 장으로
+                _ => Err("빈칸은 카드마다 하나만 씁니다. 여러 개면 카드를 나누세요.".into()),
+            }
         }
-        _ => Err(format!("알 수 없는 kind: {kind} (qa 또는 cloze)")),
+        _ => Err(format!("알 수 없는 kind입니다: {kind} (qa 또는 cloze)")),
     }
 }
 
@@ -134,7 +139,7 @@ pub async fn edit(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<Edi
     let c = s.card(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "카드 없음".into()))?;
     validate(&c.kind, &r.front, &r.back).map_err(bad)?;
     s.edit_card(id, &r.front, &r.back).map_err(|e| match e.sqlite_error_code() {
-        Some(DbErrorCode::ConstraintViolation) => (StatusCode::CONFLICT, "같은 앞면의 카드가 이미 있습니다".into()),
+        Some(DbErrorCode::ConstraintViolation) => (StatusCode::CONFLICT, "같은 앞면의 카드가 이미 있습니다.".into()),
         _ => ise(e),
     })?;
     Ok(Json(json!({ "ok": true })))
@@ -170,6 +175,7 @@ mod tests {
         assert!(validate("cloze", "빈칸 없음", "").is_err());
         assert!(validate("cloze", "{{ }} 빈 빈칸", "").is_err());
         assert!(validate("cloze", "닫힘 없음 {{cin", "").is_err());
+        assert!(validate("cloze", "{{cin}}은 입력, {{cout}}은 출력", "").is_err(), "빈칸은 하나만");
         assert!(validate("mcq", "x", "y").is_err());
         assert!(validate("qa", &"가".repeat(501), "y").is_err());
     }

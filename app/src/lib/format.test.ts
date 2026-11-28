@@ -1,7 +1,23 @@
 // when() 자가 점검: node --test src/lib/format.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clozeParts, dueLabel, span, when } from './format.ts'
+import { clozeParts, dueLabel, inlineParts, span, when } from './format.ts'
+
+test('줄바꿈이 든 빈칸도 가린다', () => {
+  assert.deepEqual(clozeParts('출력은 {{a\nb}}'), [
+    { text: '출력은 ', blank: false },
+    { text: 'a\nb', blank: true },
+  ])
+})
+
+test('카드 글의 백틱은 코드, ** 는 지움', () => {
+  assert.deepEqual(inlineParts('**대입** `=`과 비교 `==`'), [
+    { text: '대입 ', code: false },
+    { text: '=', code: true },
+    { text: '과 비교 ', code: false },
+    { text: '==', code: true },
+  ])
+})
 
 test('복습 간격 표기', () => {
   assert.equal(span(600), '10분')

@@ -36,10 +36,11 @@ function Head({ title, action, onAction }: { title: string; action: string; onAc
   )
 }
 
-/** 홈 맨 위 한 줄: 오늘 복습할 카드 수 + 복습 시작 */
+/** 홈 맨 위 한 줄: 오늘 복습할 카드 수 + 복습 시작. 카드가 없으면 그리지 않는다 (P7, 안내는 카드 탭에) */
 function ReviewRow({ subject, onReview, onCards }: { subject: Subject; onReview: () => void; onCards: () => void }) {
+  if (subject.cards === 0) return null
   return (
-    <div className="col-span-2 flex h-12 items-center gap-3 border-b">
+    <div className="col-span-2 flex h-12 items-center gap-3">
       {subject.due > 0 ? (
         <>
           <p className="flex-1">
@@ -50,13 +51,7 @@ function ReviewRow({ subject, onReview, onCards }: { subject: Subject; onReview:
       ) : (
         <>
           <p className="flex-1 text-muted-foreground">
-            {subject.cards > 0 ? (
-              <>
-                오늘 복습할 카드가 없습니다. 카드 <span className="font-mono">{subject.cards}</span>장
-              </>
-            ) : (
-              '암기 카드가 없습니다. 학습 대화에서 카드를 만들게 하거나 직접 추가하세요.'
-            )}
+            오늘 복습할 카드가 없습니다. 전체 카드 <span className="font-mono">{subject.cards}</span>장
           </p>
           <Button variant="ghost" size="sm" className="-mr-2 text-muted-foreground" onClick={onCards}>
             카드 보기

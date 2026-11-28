@@ -42,6 +42,10 @@ export default function App() {
     )
   useEffect(() => {
     load()
+    // 창을 다시 보면 갱신: 자정이 지났거나 10분 대기 카드가 시각이 됐을 수 있다 (오늘 복습 수)
+    const f = () => load()
+    window.addEventListener('focus', f)
+    return () => window.removeEventListener('focus', f)
   }, [])
 
   // 처리 중인 회차가 있으면 3초마다 목록 갱신 (로컬 호출이라 부담 없음)

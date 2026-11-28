@@ -55,7 +55,17 @@ export function dueLabel(due: number, now = new Date()) {
 
 /** cloze 앞면 "{{cin}}은 입력" → 글/빈칸 조각 */
 export function clozeParts(front: string): { text: string; blank: boolean }[] {
-  return front.split(/(\{\{.*?\}\})/).filter(Boolean).map((t) => (t.startsWith('{{') && t.endsWith('}}') ? { text: t.slice(2, -2).trim(), blank: true } : { text: t, blank: false }))
+  // [\s\S]: 서버는 줄바꿈이 든 빈칸도 받으므로 여기서도 가려야 한다
+  return front.split(/(\{\{[\s\S]*?\}\})/).filter(Boolean).map((t) => (t.startsWith('{{') && t.endsWith('}}') ? { text: t.slice(2, -2).trim(), blank: true } : { text: t, blank: false }))
+}
+
+/** 카드 글: `코드`만 코드 조각으로, **굵게** 기호는 지운다 (카드는 마크다운 전체를 쓰지 않음) */
+export function inlineParts(text: string): { text: string; code: boolean }[] {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .split(/(`[^`\n]+`)/)
+    .filter(Boolean)
+    .map((t) => (t.length > 2 && t.startsWith('`') && t.endsWith('`') ? { text: t.slice(1, -1), code: true } : { text: t, code: false }))
 }
 
 /** "2026-11-28 21:40:02"(DB는 현지 시각) → 오늘이면 "21:40", 아니면 날짜. toISOString은 UTC라 쓰지 않는다 */

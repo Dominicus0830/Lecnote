@@ -1,4 +1,4 @@
-// 복습 화면: 오늘 복습할 카드를 한 장씩. Space로 답 보기, 1~4로 평가(다시/어려움/알맞음/쉬움), Esc로 나가기
+// 복습 화면: 오늘 복습할 카드를 한 장씩. Space로 답 보기, 1~4로 평가(다시/어려움/알맞음/쉬움), Esc로 나가기. "다시" 카드는 10분 뒤에 다시 나온다
 import { useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -8,34 +8,52 @@ import { CardText } from './Cards'
 
 const RATINGS = ['다시', '어려움', '알맞음', '쉬움'] as const
 
-/** 다음에 보여 줄 카드: 지금 복습 시각이 된 카드 먼저, 방금 본 카드는 다른 카드가 있으면 뒤로 */
-function pick(list: Card[], last: number | null) {
-  const now = Date.now() / 1000
-  const ready = list.filter((c) => c.due <= now && c.id !== last)
-  return ready[0] ?? list.find((c) => c.id !== last) ?? list[0] ?? null
+/** 지금 볼 카드: 복습 시각이 된 카드 중 방금 본 카드가 아닌 것 먼저. 다 아직이면 null (기다림) */
+function pick(list: Card[], last: number | null, now: number) {
+  const ready = list.filter((c) => c.due <= now)
+  return ready.find((c) => c.id !== last) ?? ready[0] ?? null
 }
 
 export function Review({ subjectId, subjectName, onBack }: { subjectId: number; subjectName: string; onBack: () => void }) {
   const [list, setList] = useState<Card[] | null>(null)
   const [card, setCard] = useState<Card | null>(null)
+  const [last, setLast] = useState<number | null>(null)
   const [shown, setShown] = useState(false)
-  // 평가한 카드 id (다시를 눌러 두 번 본 카드도 한 장)
-  const [done, setDone] = useState<Set<number>>(new Set())
+  /** 평가한 카드 id. "마친 카드"는 이 중 목록에서 빠진 것만 */
+  const [rated, setRated] = useState<Set<number>>(new Set())
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now() / 1000)
 
-  const load = (last: number | null) =>
+  const load = (prev: number | null) =>
     getJson<Card[]>(`/cards?subject=${subjectId}&due=1`).then(
       (l) => {
+        const t = Date.now() / 1000
         setList(l)
-        setCard(pick(l, last))
+        setNow(t)
+        setLast(prev)
+        setCard(pick(l, prev, t))
         setShown(false)
+        setError(null)
       },
-      (e) => setError(errText(e)),
+      (e) => setError(`카드를 불러오지 못했습니다. ${errText(e)}`),
     )
   useEffect(() => {
     load(null)
   }, [subjectId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 기다리는 카드만 남으면 가장 이른 카드 시각에 맞춰 다시 고른다
+  const waiting = list && !card ? list : []
+  const next = waiting.length ? Math.min(...waiting.map((c) => c.due)) : null
+  useEffect(() => {
+    if (next == null) return
+    const t = setTimeout(() => {
+      const t2 = Date.now() / 1000
+      setNow(t2)
+      if (list) setCard(pick(list, last, t2))
+    }, Math.max(1000, (next - Date.now() / 1000) * 1000 + 500))
+    return () => clearTimeout(t)
+  }, [next, list, last])
 
   const rate = (g: number) => {
     if (!card || !shown || pending) return
@@ -43,11 +61,10 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
     postJson(`/cards/${card.id}/review`, { rating: g })
       .then(
         () => {
-          setDone((s) => new Set(s).add(card.id))
-          setError(null)
+          setRated((s) => new Set(s).add(card.id))
           return load(card.id)
         },
-        (e) => setError(errText(e)),
+        (e) => setError(`평가를 저장하지 못했습니다. ${errText(e)}`),
       )
       .finally(() => setPending(false))
   }
@@ -55,16 +72,19 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return
+      // 포커스된 버튼의 Space/Enter는 그 버튼이 처리한다 (돌아가기를 누르려다 답이 열리지 않게)
+      if (e.target instanceof HTMLButtonElement && (e.code === 'Space' || e.key === 'Enter')) return
       if (e.key === 'Escape') onBack()
       else if ((e.code === 'Space' || e.key === 'Enter') && !shown && card) {
         e.preventDefault()
         setShown(true)
-      } else if (/^Digit[1-4]$/.test(e.code)) rate(Number(e.code.slice(5)))
+      } else if (/^(Digit|Numpad)[1-4]$/.test(e.code)) rate(Number(e.code.slice(-1)))
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   })
 
+  const finished = list ? [...rated].filter((id) => !list.some((c) => c.id === id)).length : 0
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
@@ -75,26 +95,50 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
         <h1 className="text-lg font-semibold">복습</h1>
         {list && (
           <span className="ml-auto text-xs text-muted-foreground">
-            마친 카드 <span className="font-mono">{done.size}</span> · 남은 카드 <span className="font-mono">{list.length}</span>
+            마친 카드 <span className="font-mono">{finished}</span> · 남은 카드 <span className="font-mono">{list.length}</span>
           </span>
         )}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-auto px-6 pt-16">
-        {error && <p className="mb-4 text-xs text-destructive">{error}</p>}
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-auto px-6 pt-16" aria-live="polite">
+        {error && (
+          <p className="mb-4 flex items-center gap-3 text-xs text-destructive">
+            {error}
+            {!list && (
+              <Button variant="ghost" size="sm" onClick={() => load(null)}>
+                다시 불러오기
+              </Button>
+            )}
+          </p>
+        )}
         {!list && !error && <p className="text-muted-foreground">불러오는 중입니다.</p>}
-        {list && !card && (
+        {list && !card && list.length > 0 && next != null && (
           <div className="flex flex-col items-center gap-3">
-            <p className="text-lg font-semibold">오늘 복습을 마쳤습니다.</p>
             <p className="text-muted-foreground">
-              {done.size > 0 ? (
-                <>
-                  카드 <span className="font-mono">{done.size}</span>장을 복습했습니다. 다음 복습 일정은 카드 탭에서 볼 수 있습니다.
-                </>
-              ) : (
-                '지금 복습할 카드가 없습니다.'
-              )}
+              다시 볼 카드 <span className="font-mono">{list.length}</span>장이 <span className="font-mono">{span(Math.max(60, next - now))}</span> 뒤에 나옵니다.
             </p>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setCard(list.find((c) => c.due === next) ?? list[0])}>
+                지금 보기
+              </Button>
+              <Button variant="ghost" onClick={onBack}>
+                돌아가기
+              </Button>
+            </div>
+          </div>
+        )}
+        {list && list.length === 0 && (
+          <div className="flex flex-col items-center gap-3">
+            {rated.size > 0 ? (
+              <>
+                <p className="text-lg font-semibold">오늘 복습을 마쳤습니다.</p>
+                <p className="text-muted-foreground">
+                  카드 <span className="font-mono">{rated.size}</span>장을 복습했습니다. 다음 복습 일정은 카드 탭에서 볼 수 있습니다.
+                </p>
+              </>
+            ) : (
+              <p className="text-muted-foreground">지금 복습할 카드가 없습니다.</p>
+            )}
             <Button variant="outline" onClick={onBack}>
               돌아가기
             </Button>
@@ -112,10 +156,14 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
               )}
               {card.reps === 0 && <span>새 카드</span>}
             </div>
-            <p className="text-xl leading-relaxed">
+            <p className="text-lg">
               <CardText card={card} hidden={!shown} />
             </p>
-            {shown && card.back && <p className="border-t pt-6 text-lg leading-relaxed whitespace-pre-wrap">{card.back}</p>}
+            {shown && card.back && (
+              <p className="border-t pt-6 text-read">
+                <CardText card={{ kind: 'qa', front: card.back }} hidden={false} />
+              </p>
+            )}
 
             {!shown ? (
               <div className="flex items-center gap-3">
@@ -126,15 +174,26 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
               </div>
             ) : (
               <div className="grid grid-cols-4 gap-2" role="group" aria-label="얼마나 잘 기억했나요">
-                {RATINGS.map((label, i) => (
-                  <Button key={label} variant={i === 2 ? 'default' : 'outline'} disabled={pending} className="h-auto flex-col gap-0.5 py-2" onClick={() => rate(i + 1)}>
-                    <span>{label}</span>
-                    <span className="text-xs opacity-70">
-                      <kbd className="mr-1 border-current/30">{i + 1}</kbd>
-                      {card.preview && span(card.preview[i])}
-                    </span>
-                  </Button>
-                ))}
+                {RATINGS.map((label, i) => {
+                  const main = i === 2
+                  return (
+                    <Button
+                      key={label}
+                      // 답을 보면 알맞음에 포커스: Space/Enter = 알맞음 (Anki와 같음)
+                      autoFocus={main}
+                      variant={main ? 'default' : 'outline'}
+                      disabled={pending}
+                      className="h-auto flex-col gap-1 py-2"
+                      onClick={() => rate(i + 1)}
+                    >
+                      <span>{label}</span>
+                      <span className={`text-xs ${main ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
+                        <kbd className="mr-1 border-current/40 text-current">{i + 1}</kbd>
+                        {card.preview && span(card.preview[i])}
+                      </span>
+                    </Button>
+                  )
+                })}
               </div>
             )}
           </div>

@@ -474,11 +474,13 @@ impl Store {
         let Some(c) = self.card(id)? else { return Ok(None) };
         let elapsed = c.last_review.map_or(0, |t| now - t);
         let (m, secs) = fsrs::schedule(c.memory(), elapsed, rating);
+        // 틀린 수는 하루 이상 지나 복습할 때 잊은 경우만 (같은 날 "다시"를 거듭 눌러도 한 번도 안 늘어남)
+        let lapse = rating == 1 && c.memory().is_some() && elapsed >= 86_400;
         let due = now + secs;
         self.conn.execute(
-            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, reps = reps + 1, lapses = lapses + (?5 = 1), last_review = ?6
+            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, reps = reps + 1, lapses = lapses + ?5, last_review = ?6
              WHERE id = ?1",
-            params![id, due, m.stability, m.difficulty, rating, now],
+            params![id, due, m.stability, m.difficulty, lapse as i64, now],
         )?;
         self.conn.execute(
             "INSERT INTO reviews (card_id, rating, at, elapsed, stability, difficulty) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -865,7 +867,9 @@ mod tests {
         let again = s.review_card(ids[1], 1, now).unwrap().unwrap();
         assert_eq!(again - now, fsrs::RELEARN_SECS);
         let c = s.card(ids[1]).unwrap().unwrap();
-        assert_eq!((c.reps, c.lapses), (1, 1));
+        assert_eq!((c.reps, c.lapses), (1, 0), "처음 보는 카드의 다시는 틀린 수가 아님");
+        s.review_card(ids[0], 1, now + 3 * 86_400).unwrap();
+        assert_eq!(s.card(ids[0]).unwrap().unwrap().lapses, 1, "복습 단계에서 잊으면 틀린 수");
         assert!(c.preview(now + 600)[0] == fsrs::RELEARN_SECS);
         assert!(s.edit_card(ids[1], "포인터란?", "").is_err(), "고칠 때도 중복 금지");
         s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();

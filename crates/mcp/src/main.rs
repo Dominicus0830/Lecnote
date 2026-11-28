@@ -281,7 +281,7 @@ impl Lecnote {
         }
     }
 
-    #[tool(description = "암기 카드 저장 (한 번에 최대 50장). 카드 하나에 사실 하나. 정의·용어는 cloze(front에 {{답}}), 이유·적용은 qa(front 질문, back 답). 같은 앞면의 카드는 건너뛴다. 결과에 저장/중복/거절 수.")]
+    #[tool(description = "암기 카드 저장 (한 번에 최대 50장). 카드 하나에 사실 하나. 정의·용어는 cloze(front에 {{답}} 빈칸 하나), 이유·적용은 qa(front 질문, back 답). 글은 일반 문장, 코드만 백틱. 같은 앞면의 카드는 건너뛴다. 결과에 저장/중복/거절 수.")]
     async fn add_cards(&self, Parameters(mut a): Parameters<AddCards>) -> R {
         let subject = match &self.scope {
             Scope::Subject(s) => s.clone(),
