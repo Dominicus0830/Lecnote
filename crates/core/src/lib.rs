@@ -311,6 +311,9 @@ pub struct Question {
     pub last_correct: Option<bool>,
 }
 
+/// 틀린 문항에서 빠지려면 마지막으로 틀린 뒤 이만큼 지나 맞혀야 한다
+pub const WRONG_CLEAR_SECS: i64 = 12 * 3600;
+
 /// 문항 + 마지막 풀이 결과
 const QUESTION_COLS: &str = "SELECT q.id, q.quiz_id, q.kind, q.level, q.stem, q.choices, q.answer, q.explanation, q.lecture_id, l.no, q.slide_no,
     (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1)
@@ -640,23 +643,29 @@ impl Store {
         self.conn.prepare(&format!("{QUESTION_COLS} WHERE q.quiz_id = ?1 ORDER BY q.idx"))?.query_map([quiz], question_row)?.collect()
     }
 
-    /// 과목에서 마지막 풀이가 틀린 문항들 (퀴즈 순서대로)
+    /// 과목의 틀린 문항들 (퀴즈 순서대로). 틀린 뒤 12시간 넘게 지나 다시 맞혀야 빠진다:
+    /// 해설을 본 직후 맞힌 것은 기억이 아니라 방금 본 답이라서 (간격 효과)
     pub fn wrong_questions(&self, subject: i64) -> rusqlite::Result<Vec<Question>> {
         self.conn
             .prepare(&format!(
                 "{QUESTION_COLS} JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1
-                 AND (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1) = 0
+                 AND EXISTS (SELECT 1 FROM attempts a WHERE a.question_id = q.id AND a.correct = 0)
+                 AND COALESCE((SELECT MAX(at) FROM attempts a WHERE a.question_id = q.id AND a.correct = 1), 0)
+                     < (SELECT MAX(at) FROM attempts a WHERE a.question_id = q.id AND a.correct = 0) + ?2
                  ORDER BY q.quiz_id, q.idx"
             ))?
-            .query_map([subject], question_row)?
+            .query_map(params![subject, WRONG_CLEAR_SECS], question_row)?
             .collect()
     }
 
-    /// 풀이 기록. 없는 문항이면 false
-    pub fn add_attempt(&self, question: i64, correct: bool, response: &str) -> rusqlite::Result<bool> {
+    /// 풀이 기록. `replace`면 그 문항의 마지막 기록을 바꾼다(채점 바꾸기). 없는 문항이면 false
+    pub fn add_attempt(&self, question: i64, correct: bool, response: &str, replace: bool, now: i64) -> rusqlite::Result<bool> {
+        if replace {
+            self.conn.execute("DELETE FROM attempts WHERE id = (SELECT MAX(id) FROM attempts WHERE question_id = ?1)", [question])?;
+        }
         let n = self.conn.execute(
             "INSERT INTO attempts (question_id, at, correct, response) SELECT id, ?2, ?3, ?4 FROM questions WHERE id = ?1",
-            params![question, unix_now(), correct, response],
+            params![question, now, correct, response],
         )?;
         Ok(n > 0)
     }
@@ -1093,15 +1102,22 @@ mod tests {
         assert_eq!(qs[0].choices.len(), 4);
         assert!(qs[1].choices.is_empty());
         assert_eq!(qs[0].lecture_id, Some(lec), "문항 회차는 퀴즈 회차를 따름");
-        assert!(s.add_attempt(qs[0].id, false, "1").unwrap());
-        assert!(s.add_attempt(qs[1].id, true, "3").unwrap());
-        assert!(!s.add_attempt(9999, true, "").unwrap());
+        let t = 1_000_000;
+        assert!(s.add_attempt(qs[0].id, false, "1", false, t).unwrap());
+        assert!(s.add_attempt(qs[1].id, true, "3", false, t).unwrap());
+        assert!(!s.add_attempt(9999, true, "", false, t).unwrap());
         let info = &s.quizzes(subj).unwrap()[0];
         assert_eq!((info.questions, info.attempted, info.correct), (2, 2, 1));
         assert_eq!(s.wrong_questions(subj).unwrap().iter().map(|q| q.id).collect::<Vec<_>>(), [qs[0].id]);
-        s.add_attempt(qs[0].id, true, "2").unwrap();
-        assert!(s.wrong_questions(subj).unwrap().is_empty(), "다시 맞히면 틀린 문항에서 빠짐");
+        s.add_attempt(qs[0].id, true, "2", false, t + 60).unwrap();
+        assert_eq!(s.wrong_questions(subj).unwrap().len(), 1, "해설 본 직후 맞힌 건 아직 틀린 문항");
         assert_eq!(s.questions(z).unwrap()[0].last_correct, Some(true));
+        s.add_attempt(qs[0].id, true, "2", false, t + WRONG_CLEAR_SECS).unwrap();
+        assert!(s.wrong_questions(subj).unwrap().is_empty(), "12시간 뒤 다시 맞히면 빠짐");
+        // 채점 바꾸기: 마지막 기록만 교체
+        s.add_attempt(qs[1].id, false, "3", true, t + 10).unwrap();
+        assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM attempts WHERE question_id = ?1", [qs[1].id], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(s.questions(z).unwrap()[1].last_correct, Some(false));
         s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
         assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM attempts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }

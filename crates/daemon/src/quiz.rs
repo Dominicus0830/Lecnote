@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use lecnote_core::{NewQuestion, Question, QuizInfo};
+use lecnote_core::{NewQuestion, Question, QuizInfo, unix_now};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -158,11 +158,14 @@ pub struct AttemptReq {
     correct: bool,
     #[serde(default)]
     response: String,
+    /// 채점 바꾸기: 이 문항의 마지막 기록을 교체
+    #[serde(default)]
+    replace: bool,
 }
 
 pub async fn attempt(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<AttemptReq>) -> Res<Json<Value>> {
     let response: String = r.response.chars().take(2000).collect();
-    if app.store.lock().unwrap().add_attempt(id, r.correct, &response).map_err(ise)? {
+    if app.store.lock().unwrap().add_attempt(id, r.correct, &response, r.replace, unix_now()).map_err(ise)? {
         Ok(Json(json!({ "ok": true })))
     } else {
         Err((StatusCode::NOT_FOUND, "문항이 없습니다.".into()))
