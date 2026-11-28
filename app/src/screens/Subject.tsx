@@ -1,0 +1,309 @@
+// 과목 화면: 머리글(이름 바꾸기, 삭제, 회차 추가) + 회차 표 (회차/제목/형식/길이/상태/교정/날짜), 검색, 정렬
+import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { del, errText, isTauri, patchJson, type Lecture, type Subject as SubjectT } from '@/lib/api'
+import { day, hms } from '@/lib/format'
+import { AddLecture } from './AddLecture'
+
+type SortKey = 'no' | 'title' | 'duration'
+
+function Status({ l }: { l: Lecture }) {
+  if (l.status === 'error') return <span className="text-destructive">실패</span>
+  if (l.status === 'processing' || l.status === 'new') return <span className="text-foreground">처리 중</span>
+  return <span className="text-muted-foreground">완료</span>
+}
+
+/** "30/42" + 48px 막대. 슬라이드가 없으면(음성 전용) 표시 없음 */
+function Progress({ done, total }: { done: number; total: number }) {
+  if (total === 0) return <span className="text-muted-foreground">–</span>
+  return (
+    <span className="inline-flex items-center justify-end gap-2">
+      <span className="font-mono text-xs text-muted-foreground">
+        {done}/{total}
+      </span>
+      <span className="h-1 w-12 overflow-hidden rounded-sm bg-border" aria-hidden>
+        <span className="block h-1 w-full origin-left bg-muted-foreground" style={{ transform: `scaleX(${done / total})` }} />
+      </span>
+    </span>
+  )
+}
+
+/** 정렬 가능한 머리글: 클릭하면 같은 열은 방향만 바뀐다 */
+function SortHead({ k, sort, onSort, className, children }: { k: SortKey; sort: [SortKey, 1 | -1]; onSort: (k: SortKey) => void; className?: string; children: string }) {
+  const on = sort[0] === k
+  const Arrow = sort[1] === 1 ? ArrowUp : ArrowDown
+  return (
+    <TableHead className={className} aria-sort={on ? (sort[1] === 1 ? 'ascending' : 'descending') : 'none'}>
+      <button className={`inline-flex items-center gap-1 ${on ? 'text-foreground' : ''}`} onClick={() => onSort(k)}>
+        {children}
+        {on && <Arrow className="size-3" strokeWidth={1.75} />}
+      </button>
+    </TableHead>
+  )
+}
+
+/** 머리글 아이콘 버튼 + 이름 툴팁 */
+function IconAction({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+type Props = {
+  /** null = 과목 없는 회차 묶음 */
+  subject: SubjectT | null
+  lectures: Lecture[]
+  onOpen: (l: Lecture, job: number) => void
+  /** 과목 이름/삭제/회차 추가 뒤 목록 다시 읽기 */
+  onChanged: () => void
+}
+
+export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
+  const [q, setQ] = useState('')
+  const [sort, setSort] = useState<[SortKey, 1 | -1]>(['no', -1])
+  const [adding, setAdding] = useState(false)
+  const [dropped, setDropped] = useState<string[]>()
+  const [renaming, setRenaming] = useState(false)
+  const [name, setName] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const search = useRef<HTMLInputElement>(null)
+
+  // 과목 화면에 파일을 놓으면 이 과목 회차 추가 창을 연다
+  useEffect(() => {
+    if (!isTauri || adding || !subject) return
+    let un = () => {}
+    getCurrentWebview()
+      .onDragDropEvent((e) => {
+        if (e.payload.type === 'drop') {
+          setDropped(e.payload.paths)
+          setAdding(true)
+        }
+      })
+      .then((u) => (un = u))
+    return () => un()
+  }, [adding, subject])
+
+  // "/" 검색, Ctrl+N 회차 추가 (P5)
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === '/' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault()
+        search.current?.focus()
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'n' && subject) {
+        e.preventDefault()
+        setAdding(true)
+      }
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [subject])
+
+  const rename = async () => {
+    if (!subject || !name.trim() || name.trim() === subject.name) return setRenaming(false)
+    try {
+      await patchJson(`/subjects/${subject.id}`, { name })
+      setRenaming(false)
+      setError(null)
+      onChanged()
+    } catch (e) {
+      setError(errText(e))
+    }
+  }
+
+  const rows = lectures
+    .filter((l) => q === '' || l.title.toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => {
+      const [k, dir] = sort
+      const v = k === 'title' ? a.title.localeCompare(b.title, 'ko') : k === 'duration' ? (a.duration_s ?? 0) - (b.duration_s ?? 0) : (a.no ?? 0) - (b.no ?? 0) || a.id - b.id
+      return v * dir
+    })
+  const onSort = (k: SortKey) => setSort(([k0, d]) => (k0 === k ? [k, d === 1 ? -1 : 1] : [k, k === 'title' ? 1 : -1]))
+
+  return (
+    <div className="flex flex-col gap-4 p-6">
+      <div className="flex items-center gap-1">
+        {renaming && subject ? (
+          <Input
+            autoFocus
+            aria-label="과목 이름"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value)
+              setError(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') rename()
+              else if (e.key === 'Escape') setRenaming(false)
+            }}
+            onBlur={rename}
+            className="h-9 w-72 text-xl font-semibold"
+          />
+        ) : (
+          <h1 className="truncate text-xl font-semibold">{subject?.name ?? '과목 없음'}</h1>
+        )}
+        {subject && !renaming && (
+          <>
+            <IconAction
+              label="이름 바꾸기"
+              onClick={() => {
+                setName(subject.name)
+                setRenaming(true)
+              }}
+            >
+              <Pencil strokeWidth={1.75} />
+            </IconAction>
+            <IconAction label="과목 삭제" onClick={() => setDeleting(true)}>
+              <Trash2 strokeWidth={1.75} />
+            </IconAction>
+          </>
+        )}
+        <span className="ml-3 text-muted-foreground">
+          회차 <span className="font-mono text-xs">{lectures.length}</span>
+        </span>
+        {subject && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button className="ml-auto" onClick={() => setAdding(true)}>
+                <Plus strokeWidth={1.75} />
+                회차 추가
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              <kbd className="border-background/30 text-background">Ctrl</kbd> <kbd className="border-background/30 text-background">N</kbd>
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+      {error && <p className="text-xs text-destructive">{error}</p>}
+      {!subject && <p className="text-muted-foreground">과목이 정해지지 않은 회차입니다.</p>}
+
+      {lectures.length > 0 && (
+        <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목 검색 (/)" className="w-64" />
+      )}
+      {subject && lectures.length === 0 && (
+        <div className="flex flex-col items-start gap-1 py-6">
+          <p>첫 회차를 추가하세요.</p>
+          <p className="text-muted-foreground">강의 영상이나 녹음 파일을 끌어다 놓으면 회차가 되고, 슬라이드별 노트로 나뉩니다.</p>
+        </div>
+      )}
+      {lectures.length > 0 && rows.length === 0 && <p className="text-muted-foreground">검색 결과가 없습니다.</p>}
+
+      {rows.length > 0 && (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <SortHead k="no" sort={sort} onSort={onSort} className="w-16">
+                회차
+              </SortHead>
+              <SortHead k="title" sort={sort} onSort={onSort}>
+                제목
+              </SortHead>
+              <TableHead className="w-14">형식</TableHead>
+              <SortHead k="duration" sort={sort} onSort={onSort} className="w-20 text-right">
+                길이
+              </SortHead>
+              <TableHead className="w-20">상태</TableHead>
+              <TableHead className="w-28 text-right">교정</TableHead>
+              <TableHead className="w-24 text-right">추가한 날</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((l) => {
+              const job = l.last_job
+              // 처리 기록이 없는 행은 열 화면이 없으므로 누를 수 없게 (포커스·호버 없음)
+              const open = job != null ? () => onOpen(l, job) : undefined
+              return (
+                <TableRow
+                  key={l.id}
+                  tabIndex={open ? 0 : undefined}
+                  className={`h-8 cursor-default ${open ? '' : 'hover:bg-transparent'}`}
+                  onClick={open}
+                  onKeyDown={(e) => open && e.key === 'Enter' && open()}
+                >
+                  <TableCell className="font-mono text-xs text-muted-foreground">{l.no != null ? String(l.no).padStart(2, '0') : '–'}</TableCell>
+                  <TableCell className="max-w-0 truncate font-medium">{l.title}</TableCell>
+                  <TableCell className="text-muted-foreground">{l.kind === 'video' ? '영상' : '음성'}</TableCell>
+                  <TableCell className="text-right font-mono text-xs text-muted-foreground">{hms(l.duration_s)}</TableCell>
+                  <TableCell>
+                    <Status l={l} />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Progress done={l.corrected} total={l.slides} />
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs text-muted-foreground">{day(l.created_at)}</TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </Table>
+      )}
+
+      {subject && (
+        <>
+          <AddLecture
+            open={adding}
+            subject={subject.name}
+            initial={dropped}
+            onClose={() => {
+              setAdding(false)
+              setDropped(undefined)
+            }}
+            onStarted={(l, job) => {
+              setAdding(false)
+              onChanged()
+              onOpen(l, job)
+            }}
+          />
+          <Dialog open={deleting} onOpenChange={setDeleting}>
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>{subject.name} 과목을 삭제할까요?</DialogTitle>
+                <DialogDescription>
+                  {lectures.length > 0
+                    ? `회차 ${lectures.length}개와 노트는 지워지지 않고 "과목 없음"으로 옮겨집니다.`
+                    : '이 과목에는 회차가 없습니다.'}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setDeleting(false)}>
+                  취소
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() =>
+                    del(`/subjects/${subject.id}`).then(
+                      () => {
+                        setDeleting(false)
+                        onChanged()
+                      },
+                      (e) => {
+                        setDeleting(false)
+                        setError(errText(e))
+                      },
+                    )
+                  }
+                >
+                  과목 삭제
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
+    </div>
+  )
+}

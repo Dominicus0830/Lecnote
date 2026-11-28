@@ -3,7 +3,7 @@
 pub mod correct;
 
 use rusqlite::{Connection, OptionalExtension, params};
-pub use rusqlite::Error as DbError;
+pub use rusqlite::{Error as DbError, ErrorCode as DbErrorCode};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
@@ -56,9 +56,14 @@ impl Cache {
 }
 
 const SCHEMA: &str = "
+-- 과목: 사용자가 직접 만든다. 이름은 용어집 파일 이름과 MCP 범위(subject:<이름>)로도 쓰인다.
+CREATE TABLE IF NOT EXISTS subjects (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 CREATE TABLE IF NOT EXISTS lectures (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, media_path TEXT NOT NULL, media_hash TEXT NOT NULL UNIQUE,
   kind TEXT NOT NULL, status TEXT NOT NULL, subject TEXT, duration_s REAL,
+  subject_id INTEGER REFERENCES subjects(id), no INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL REFERENCES lectures(id), status TEXT NOT NULL,
@@ -126,6 +131,17 @@ pub struct LectureInfo {
     pub created_at: String,
     /// 가장 최근 처리 작업 (처리 중 화면으로 이동할 때)
     pub last_job: Option<i64>,
+    pub subject_id: Option<i64>,
+    /// 과목 안 회차 번호 (1부터)
+    pub no: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubjectInfo {
+    pub id: i64,
+    pub name: String,
+    pub lectures: i64,
+    pub created_at: String,
 }
 
 /// 슬라이드 1장 + 그 구간 발화 + 최신 교정본
@@ -157,7 +173,8 @@ impl Store {
         retry_busy(|| conn.execute_batch(SCHEMA))?;
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
-            [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT")]
+            [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
+             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER")]
         {
             let has: bool = conn.query_row(
                 &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -168,7 +185,48 @@ impl Store {
                 retry_busy(|| conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"), []))?;
             }
         }
-        Ok(Self { conn })
+        // 예전 DB: 강의의 과목 문자열 → 과목 테이블 + 회차 번호(추가한 순서)
+        let legacy: Vec<(i64, String)> = conn
+            .prepare("SELECT id, subject FROM lectures WHERE subject_id IS NULL AND subject IS NOT NULL AND subject != '' ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let s = Self { conn };
+        for (id, name) in legacy {
+            retry_busy(|| s.set_subject(id, Some(&name)))?;
+        }
+        Ok(s)
+    }
+
+    /// 이름으로 과목 id. 없으면 만든다.
+    pub fn ensure_subject(&self, name: &str) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT OR IGNORE INTO subjects (name) VALUES (?1)", [name])?;
+        self.conn.query_row("SELECT id FROM subjects WHERE name = ?1", [name], |r| r.get(0))
+    }
+
+    /// 과목 + 회차 수, 만든 순서
+    pub fn list_subjects(&self) -> rusqlite::Result<Vec<SubjectInfo>> {
+        let mut st = self.conn.prepare(
+            "SELECT s.id, s.name, (SELECT COUNT(*) FROM lectures l WHERE l.subject_id = s.id), s.created_at
+             FROM subjects s ORDER BY s.id",
+        )?;
+        st.query_map([], |r| Ok(SubjectInfo { id: r.get(0)?, name: r.get(1)?, lectures: r.get(2)?, created_at: r.get(3)? }))?
+            .collect()
+    }
+
+    pub fn subject_name(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT name FROM subjects WHERE id = ?1", [id], |r| r.get(0)).optional()
+    }
+
+    /// 이름이 이미 있으면 UNIQUE 위반 에러
+    pub fn rename_subject(&self, id: i64, name: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE subjects SET name = ?1 WHERE id = ?2", params![name, id])?;
+        self.conn.execute("UPDATE lectures SET subject = ?1 WHERE subject_id = ?2", params![name, id]).map(|_| ())
+    }
+
+    /// 과목만 지운다. 회차(강의)와 결과는 남고 "과목 없음"으로 간다.
+    pub fn delete_subject(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE lectures SET subject_id = NULL, subject = NULL, no = NULL WHERE subject_id = ?1", [id])?;
+        self.conn.execute("DELETE FROM subjects WHERE id = ?1", [id]).map(|_| ())
     }
 
     /// 같은 파일(해시)이면 기존 강의 id를 돌려준다 → 캐시를 그대로 다시 쓴다.
@@ -245,18 +303,28 @@ impl Store {
         self.conn.execute("UPDATE lectures SET duration_s = ?1 WHERE id = ?2", params![secs, id]).map(|_| ())
     }
 
+    /// 과목을 옮기면 그 과목의 마지막 회차 다음 번호를 받는다. 같은 과목이면 번호 그대로.
     pub fn set_subject(&self, id: i64, subject: Option<&str>) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE lectures SET subject = ?1 WHERE id = ?2", params![subject, id]).map(|_| ())
+        let sid = subject.map(|n| self.ensure_subject(n)).transpose()?;
+        self.conn
+            .execute(
+                "UPDATE lectures SET subject = ?1, subject_id = ?2,
+                   no = CASE WHEN ?2 IS NULL THEN NULL
+                        ELSE (SELECT COALESCE(MAX(no), 0) + 1 FROM lectures WHERE subject_id = ?2 AND id != ?3) END
+                 WHERE id = ?3 AND subject_id IS NOT ?2",
+                params![subject, sid, id],
+            )
+            .map(|_| ())
     }
 
     pub fn list_lectures(&self) -> rusqlite::Result<Vec<LectureInfo>> {
         let mut st = self.conn.prepare(
-            "SELECT l.id, l.title, l.kind, l.status, l.subject,
+            "SELECT l.id, l.title, l.kind, l.status, s.name,
                     (SELECT COUNT(*) FROM slides s WHERE s.lecture_id = l.id),
                     (SELECT COUNT(DISTINCT c.slide_idx) FROM corrections c WHERE c.lecture_id = l.id),
                     l.duration_s, l.created_at,
-                    (SELECT MAX(j.id) FROM jobs j WHERE j.lecture_id = l.id)
-             FROM lectures l ORDER BY l.id DESC",
+                    (SELECT MAX(j.id) FROM jobs j WHERE j.lecture_id = l.id), l.subject_id, l.no
+             FROM lectures l LEFT JOIN subjects s ON s.id = l.subject_id ORDER BY l.id DESC",
         )?;
         st.query_map([], |r| {
             Ok(LectureInfo {
@@ -270,6 +338,8 @@ impl Store {
                 duration_s: r.get(7)?,
                 created_at: r.get(8)?,
                 last_job: r.get(9)?,
+                subject_id: r.get(10)?,
+                no: r.get(11)?,
             })
         })?
         .collect()
@@ -410,6 +480,53 @@ mod tests {
         let id = s.upsert_lecture("t", "a", "h", "video").unwrap();
         s.set_duration(id, 60.0).unwrap();
         assert_eq!(s.list_lectures().unwrap()[0].duration_s, Some(60.0));
+        drop(s);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", p.display()));
+        }
+    }
+
+    #[test]
+    fn subjects_number_sessions_and_survive_rename_delete() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let a = s.upsert_lecture("1", "a", "h1", "video").unwrap();
+        let b = s.upsert_lecture("2", "b", "h2", "video").unwrap();
+        s.set_subject(a, Some("C++")).unwrap();
+        s.set_subject(b, Some("C++")).unwrap();
+        s.set_subject(b, Some("C++")).unwrap(); // 같은 과목 다시 → 번호 그대로
+        let no = |id| s.list_lectures().unwrap().into_iter().find(|l| l.id == id).unwrap().no;
+        assert_eq!((no(a), no(b)), (Some(1), Some(2)));
+        let id = s.ensure_subject("C++").unwrap();
+        assert_eq!(s.list_subjects().unwrap()[0].lectures, 2);
+        s.rename_subject(id, "C++ 프로그래밍").unwrap();
+        assert_eq!(s.list_lectures().unwrap()[0].subject.as_deref(), Some("C++ 프로그래밍"));
+        assert!(s.rename_subject(s.ensure_subject("선형대수").unwrap(), "C++ 프로그래밍").is_err());
+        s.delete_subject(id).unwrap();
+        let l = s.list_lectures().unwrap();
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().all(|l| l.subject_id.is_none() && l.no.is_none()));
+    }
+
+    #[test]
+    fn legacy_subject_text_migrates_to_table() {
+        let p = std::env::temp_dir().join(format!("lecnote-subj-migrate-{}.db", std::process::id()));
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(
+                "CREATE TABLE lectures (id INTEGER PRIMARY KEY, title TEXT NOT NULL, media_path TEXT NOT NULL,
+                 media_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, status TEXT NOT NULL, subject TEXT,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')));
+                 INSERT INTO lectures (title, media_path, media_hash, kind, status, subject) VALUES
+                   ('a','a','1','video','ready','C++'), ('b','b','2','video','ready',NULL), ('c','c','3','video','ready','C++');",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        let subj = s.list_subjects().unwrap();
+        assert_eq!((subj.len(), subj[0].name.as_str(), subj[0].lectures), (1, "C++", 2));
+        let mut nos: Vec<_> = s.list_lectures().unwrap().into_iter().map(|l| (l.title, l.no)).collect();
+        nos.sort();
+        assert_eq!(nos, [("a".into(), Some(1)), ("b".into(), None), ("c".into(), Some(2))]);
         drop(s);
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", p.display()));

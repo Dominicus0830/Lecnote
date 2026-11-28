@@ -12,7 +12,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use lecnote_core::{DbError, Store, file_hash, home};
 use pipeline::{Bus, Ev, JobSpec, Worker};
@@ -82,7 +82,8 @@ async fn main() {
         .route("/lectures/{id}/slides/{no}/correction", post(api::save_correction))
         .route("/glossary/{subject}", get(api::get_glossary).post(api::add_glossary))
         .route("/classify", post(api::classify_files))
-        .route("/subjects", get(api::subjects))
+        .route("/subjects", get(api::subjects).post(api::add_subject))
+        .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 

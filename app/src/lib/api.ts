@@ -20,6 +20,8 @@ export const errText = (e: unknown) => String(e instanceof Error ? e.message : e
 
 export const getJson = async <T>(path: string) => JSON.parse(await raw('GET', path)) as T
 export const postJson = async <T>(path: string, body: unknown) => JSON.parse(await raw('POST', path, body)) as T
+export const patchJson = async <T>(path: string, body: unknown) => JSON.parse(await raw('PATCH', path, body)) as T
+export const del = async (path: string) => void (await raw('DELETE', path))
 
 export type Lecture = {
   id: number
@@ -32,7 +34,12 @@ export type Lecture = {
   duration_s: number | null
   created_at: string
   last_job: number | null
+  subject_id: number | null
+  /** 과목 안 회차 번호 (1부터) */
+  no: number | null
 }
+
+export type Subject = { id: number; name: string; lectures: number; created_at: string }
 
 export type JobEvent = {
   job: number

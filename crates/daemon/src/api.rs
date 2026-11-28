@@ -8,7 +8,7 @@ use axum::{
     http::{StatusCode, header},
     response::Response,
 };
-use lecnote_core::{LectureInfo, SlideView, correct, home};
+use lecnote_core::{LectureInfo, SlideView, SubjectInfo, correct, home};
 use lecnote_stt::{Segment, Word};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -215,14 +215,60 @@ pub async fn classify_files(Json(p): Json<Paths>) -> Res<Json<Value>> {
     Ok(Json(json!(out)))
 }
 
-/// 과목 목록 = 강의에 붙은 과목 ∪ 용어집 파일 이름
-pub async fn subjects(State(app): State<App>) -> Res<Json<Vec<String>>> {
-    let mut s: std::collections::BTreeSet<String> =
-        app.store.lock().unwrap().list_lectures().map_err(ise)?.into_iter().filter_map(|l| l.subject).collect();
-    if let Ok(rd) = std::fs::read_dir(home().join("glossary")) {
-        s.extend(rd.flatten().filter_map(|e| e.path().file_stem().map(|x| x.to_string_lossy().into_owned())));
+pub async fn subjects(State(app): State<App>) -> Res<Json<Vec<SubjectInfo>>> {
+    app.store.lock().unwrap().list_subjects().map(Json).map_err(ise)
+}
+
+#[derive(Deserialize)]
+pub struct Name {
+    name: String,
+}
+
+/// 앞뒤 공백 제거, 비었거나 경로 문자가 있으면 거절 (이름이 용어집 파일 이름이 된다)
+fn subject_name(n: &str) -> Res<String> {
+    let n = n.trim();
+    glossary_path(n)?;
+    Ok(n.to_string())
+}
+
+fn conflict(e: lecnote_core::DbError, name: &str) -> (StatusCode, String) {
+    match e {
+        lecnote_core::DbError::SqliteFailure(f, _) if f.code == lecnote_core::DbErrorCode::ConstraintViolation => {
+            (StatusCode::CONFLICT, format!("이미 있는 과목입니다 ({name})"))
+        }
+        e => ise(e),
     }
-    Ok(Json(s.into_iter().collect()))
+}
+
+pub async fn add_subject(State(app): State<App>, Json(b): Json<Name>) -> Res<Json<Value>> {
+    let name = subject_name(&b.name)?;
+    let s = app.store.lock().unwrap();
+    s.conn.execute("INSERT INTO subjects (name) VALUES (?1)", [&name]).map_err(|e| conflict(e, &name))?;
+    Ok(Json(json!({ "id": s.conn.last_insert_rowid(), "name": name })))
+}
+
+/// 이름을 바꾸면 용어집 파일도 같이 옮긴다
+pub async fn rename_subject(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<Name>) -> Res<Json<Value>> {
+    let name = subject_name(&b.name)?;
+    let s = app.store.lock().unwrap();
+    let old = s.subject_name(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "과목 없음".into()))?;
+    if old == name {
+        return Ok(Json(json!({ "id": id, "name": name })));
+    }
+    s.rename_subject(id, &name).map_err(|e| conflict(e, &name))?;
+    if let (Ok(from), Ok(to)) = (glossary_path(&old), glossary_path(&name))
+        && from.is_file()
+        && !to.exists()
+    {
+        std::fs::rename(from, to).map_err(ise)?;
+    }
+    Ok(Json(json!({ "id": id, "name": name })))
+}
+
+/// 과목만 지운다. 회차는 "과목 없음"으로, 용어집 파일은 남긴다 (같은 이름으로 다시 만들면 이어 쓴다).
+pub async fn delete_subject(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    app.store.lock().unwrap().delete_subject(id).map_err(ise)?;
+    Ok(Json(json!({ "id": id })))
 }
 
 /// 과목 이름이 파일 경로가 되므로 경로 문자를 막는다.

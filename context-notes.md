@@ -99,3 +99,18 @@
   외부 프로세스 벤치는 항상 타임아웃을 건다.
 - crispasr 빌드: vcvars64 필요, 런타임 DLL 6개 (crispasr, whisper, ggml, ggml-base, ggml-cpu, ggml-vulkan).
 - `target-cpu=native`는 `.cargo/config.toml` rustflags로 (Cargo profile에 해당 키 없음).
+
+## M7.5 과목 중심 학습 도구로 전환 (2026-11-28)
+- 사용자 방향: Canvas 재현이 아니라 학습 도구. 과목을 직접 만들고, 과목 안에 세션(수업 회차 + Claude 학습 대화), 학습 기능(카드+간격 복습, 퀴즈, 요약/개념도, 진도·약점).
+- 순서: ① 과목·회차 구조 → ② 리더 → ③ 학습 대화 → ④ 카드+FSRS → ⑤ 퀴즈 → ⑥ 노트·개념도·진도.
+- ① 결정:
+  - subjects 테이블(id, name UNIQUE). lectures에 subject_id, no(과목 안 회차 번호). 기존 subject 문자열 열은 남겨서 이름과 같이 갱신
+    (MCP 범위 `subject:<이름>`과 용어집 파일이 이름 기준이라 API 응답의 subject는 계속 이름).
+  - 예전 DB는 Store::open에서 subject 문자열 → 과목 테이블 + 추가 순서대로 회차 번호.
+  - 과목 삭제 = 과목만. 회차와 결과는 "과목 없음"으로, 용어집 파일은 남김. 이름 바꾸면 용어집 파일도 rename.
+  - 회차 추가는 과목 화면에서만 (과목 없이 추가 불가). 과목 없는 회차를 과목으로 옮기는 기능은 아직 없음.
+  - 탭(홈/카드/퀴즈/노트/진도)은 해당 기능이 생길 때 보인다 (P7). 지금 과목 화면 = 회차 표.
+  - 마지막으로 본 과목은 localStorage.
+- 빌드: Bash 셸엔 VULKAN_SDK/cmake PATH가 없음 → PowerShell에서 레지스트리 PATH 다시 읽고 VULKAN_SDK 지정 후 cargo build.
+  실행 중 daemon이 exe를 잠그므로 빌드 전에 종료.
+- bench/home-m6 DB 마이그레이션 전 백업: library.pre-subjects.db

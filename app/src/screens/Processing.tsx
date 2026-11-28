@@ -83,9 +83,9 @@ function Nums({ text }: { text: string }) {
   )
 }
 
-type Props = { lecture: Lecture; job: number; onBack: () => void; onRetry: (job: number) => void }
+type Props = { lecture: Lecture; job: number; backLabel: string; onBack: () => void; onRetry: (job: number) => void }
 
-export function Processing({ lecture, job, onBack, onRetry }: Props) {
+export function Processing({ lecture, job, backLabel, onBack, onRetry }: Props) {
   const [s, dispatch] = useReducer(reduce, undefined, init)
   const [now, setNow] = useState(() => Date.now())
 
@@ -110,7 +110,7 @@ export function Processing({ lecture, job, onBack, onRetry }: Props) {
   return (
     <div className="flex max-w-3xl flex-col gap-6 p-6">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="icon-sm" className="-ml-2" aria-label="라이브러리로" onClick={onBack}>
+        <Button variant="ghost" size="icon-sm" className="-ml-2" aria-label={`${backLabel} 회차 목록으로`} onClick={onBack}>
           <ArrowLeft strokeWidth={1.75} />
         </Button>
         <h1 className="truncate text-xl font-semibold">{lecture.title}</h1>
@@ -174,7 +174,7 @@ export function Processing({ lecture, job, onBack, onRetry }: Props) {
             ) : null}
           </p>
           <Button variant="outline" size="sm" onClick={onBack}>
-            라이브러리로
+            회차 목록
           </Button>
         </div>
       )}

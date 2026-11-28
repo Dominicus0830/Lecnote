@@ -1,10 +1,10 @@
-// ② 강의 추가: 드롭 또는 파일 선택 → 역할 자동 분류(고칠 수 있음) → 과목/제목 → 시작
+// ② 회차 추가: 드롭 또는 파일 선택 → 역할 자동 분류(고칠 수 있음) → 제목 → 시작. 과목은 연 화면의 과목
 import { useEffect, useState } from 'react'
 import { FileUp, X } from 'lucide-react'
 import { open as pickFiles } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { errText, isTauri, postJson, type Classified, type Lecture, type Role } from '@/lib/api'
@@ -16,15 +16,14 @@ const USED: Role[] = ['video', 'audio', 'slides', 'textbook']
 
 type Props = {
   open: boolean
-  subjects: string[]
+  subject: string
   initial?: string[]
   onClose: () => void
   onStarted: (l: Lecture, job: number) => void
 }
 
-export function AddLecture({ open, subjects, initial, onClose, onStarted }: Props) {
+export function AddLecture({ open, subject, initial, onClose, onStarted }: Props) {
   const [files, setFiles] = useState<Classified[]>([])
-  const [subject, setSubject] = useState('')
   const [title, setTitle] = useState('')
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -83,7 +82,7 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
       const r = await postJson<{ job: number; lecture: number; title: string }>('/jobs', {
         media: media[0].path,
         pdfs,
-        subject: subject.trim() || null,
+        subject,
         title: title.trim() || null,
       })
       onStarted(
@@ -92,12 +91,14 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
           title: r.title,
           kind: media[0].role === 'video' ? 'video' : 'audio',
           status: 'processing',
-          subject: subject.trim() || null,
+          subject,
           slides: 0,
           corrected: 0,
           duration_s: null,
           created_at: '',
           last_job: r.job,
+          subject_id: null,
+          no: null,
         },
         r.job,
       )
@@ -112,7 +113,8 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>강의 추가</DialogTitle>
+          <DialogTitle>회차 추가</DialogTitle>
+          <DialogDescription>{subject}</DialogDescription>
         </DialogHeader>
 
         <div
@@ -200,25 +202,14 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
         {media.length > 1 && <p className="text-xs text-destructive">영상이나 녹음 파일은 하나만 넣어 주세요.</p>}
         {files.length > 0 && media.length === 0 && <p className="text-xs text-muted-foreground">영상이나 녹음 파일을 넣어 주세요.</p>}
 
-        <div className="grid grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">과목 (용어집)</span>
-            <Input list="lecnote-subjects" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="예: 자료구조" />
-            <datalist id="lecnote-subjects">
-              {subjects.map((s) => (
-                <option key={s} value={s} />
-              ))}
-            </datalist>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">제목 (선택)</span>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={media[0] ? baseName(media[0].path).replace(/\.[^.]+$/, '') : '파일 이름'}
-            />
-          </label>
-        </div>
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">제목 (선택)</span>
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={media[0] ? baseName(media[0].path).replace(/\.[^.]+$/, '') : '파일 이름'}
+          />
+        </label>
 
         {error && <p className="text-xs text-destructive">{error}</p>}
 
