@@ -378,13 +378,16 @@ pub struct LectureProgress {
 #[derive(Debug, Serialize)]
 pub struct Progress {
     pub cards: i64,
+    /// 오늘 복습할 카드 (= upcoming_7d[0])
     pub due: i64,
-    /// 최근 7일 복습 평가 수 / 그날그날 (오래된 날부터 7칸, 현지 날짜)
-    pub reviews_7d: Vec<i64>,
+    /// 앞으로 7일 복습 예정 카드 수. 0칸 = 오늘(밀린 카드 포함), 6칸 = 6일 뒤
+    pub upcoming_7d: Vec<i64>,
+    /// 전체 문항 / 푼 문항 / 처음 풀 때 맞힌 문항
+    pub questions: i64,
     pub attempted: i64,
     pub correct: i64,
     pub lectures: Vec<LectureProgress>,
-    /// 약한 순 (틀린 비율 높은 것 먼저)
+    /// 약한 순 ((틀림+1)/(전체+2) 높은 것 먼저)
     pub concepts: Vec<ConceptStat>,
 }
 
@@ -696,16 +699,16 @@ impl Store {
 
     /// 과목의 틀린 문항들 (퀴즈 순서대로). 틀린 뒤 12시간 넘게 지나 다시 맞혀야 빠진다:
     /// 해설을 본 직후 맞힌 것은 기억이 아니라 방금 본 답이라서 (간격 효과)
-    pub fn wrong_questions(&self, subject: i64) -> rusqlite::Result<Vec<Question>> {
+    pub fn wrong_questions(&self, subject: i64, concept: Option<&str>) -> rusqlite::Result<Vec<Question>> {
         self.conn
             .prepare(&format!(
-                "{QUESTION_COLS} JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1
+                "{QUESTION_COLS} JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1 AND (?3 IS NULL OR q.concept = ?3)
                  AND EXISTS (SELECT 1 FROM attempts a WHERE a.question_id = q.id AND a.correct = 0)
                  AND COALESCE((SELECT MAX(at) FROM attempts a WHERE a.question_id = q.id AND a.correct = 1), 0)
                      < (SELECT MAX(at) FROM attempts a WHERE a.question_id = q.id AND a.correct = 0) + ?2
                  ORDER BY q.quiz_id, q.idx"
             ))?
-            .query_map(params![subject, WRONG_CLEAR_SECS], question_row)?
+            .query_map(params![subject, WRONG_CLEAR_SECS, concept], question_row)?
             .collect()
     }
 
@@ -721,39 +724,32 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// 과목 진도: 카드·퀴즈 합계, 최근 7일 복습, 회차별, 개념별(약한 순)
+    /// 과목 진도: 카드·퀴즈 합계, 앞으로 7일 복습 예정, 회차별, 개념별(약한 순)
     pub fn progress(&self, subject: i64) -> rusqlite::Result<Progress> {
         let c = &self.conn;
-        let one = |sql: &str| c.query_row(sql, [subject], |r| r.get::<_, i64>(0));
-        let cards = one("SELECT COUNT(*) FROM cards WHERE subject_id = ?1")?;
+        let cards = c.query_row("SELECT COUNT(*) FROM cards WHERE subject_id = ?1", [subject], |r| r.get(0))?;
+        // 앞으로 7일 복습 예정: 0칸 = 오늘(밀린 카드 포함), k칸 = k일 뒤 (현지 자정 경계)
         let until = day_end(c)?;
-        let due = c.query_row("SELECT COUNT(*) FROM cards WHERE subject_id = ?1 AND due < ?2", params![subject, until], |r| r.get(0))?;
-        let mut reviews_7d = vec![0; 7];
-        let mut st = c.prepare(
-            "SELECT CAST(julianday(date('now', 'localtime')) - julianday(date(r.at, 'unixepoch', 'localtime')) AS INTEGER) AS ago, COUNT(*)
-             FROM reviews r JOIN cards c ON c.id = r.card_id WHERE c.subject_id = ?1 GROUP BY ago HAVING ago BETWEEN 0 AND 6",
-        )?;
-        for row in st.query_map([subject], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
-            let (ago, n) = row?;
-            reviews_7d[6 - ago as usize] = n;
+        let mut upcoming_7d = vec![0; 7];
+        let mut st = c.prepare("SELECT due FROM cards WHERE subject_id = ?1 AND due < ?2")?;
+        for due in st.query_map(params![subject, until + 6 * 86_400], |r| r.get::<_, i64>(0))? {
+            let due = due?;
+            let k = if due < until { 0 } else { ((due - until) / 86_400 + 1) as usize };
+            upcoming_7d[k.min(6)] += 1;
         }
-        // 문항의 마지막 풀이 결과
-        const LAST: &str = "(SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1)";
-        let (attempted, correct) = c.query_row(
-            &format!(
-                "SELECT COUNT({LAST}), COALESCE(SUM({LAST} = 1), 0) FROM questions q JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1"
-            ),
+        // 정답률은 처음 풀 때 기준: 다시 풀거나 채점을 바꿔도 부풀지 않는다
+        const FIRST: &str = "(SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id LIMIT 1)";
+        let (questions, attempted, correct) = c.query_row(
+            &format!("SELECT COUNT(*), COUNT({FIRST}), COALESCE(SUM({FIRST} = 1), 0) FROM questions q JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1"),
             [subject],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let mut lectures = Vec::new();
         for l in self.list_lectures()?.into_iter().filter(|l| l.subject_id == Some(subject)) {
             let (cards, questions, attempted, correct) = c.query_row(
                 &format!(
-                    "SELECT (SELECT COUNT(*) FROM cards WHERE lecture_id = ?1),
-                            (SELECT COUNT(*) FROM questions WHERE lecture_id = ?1),
-                            (SELECT COUNT({LAST}) FROM questions q WHERE q.lecture_id = ?1),
-                            (SELECT COALESCE(SUM({LAST} = 1), 0) FROM questions q WHERE q.lecture_id = ?1)"
+                    "SELECT (SELECT COUNT(*) FROM cards WHERE lecture_id = ?1), COUNT(*), COUNT({FIRST}), COALESCE(SUM({FIRST} = 1), 0)
+                     FROM questions q WHERE q.lecture_id = ?1"
                 ),
                 [l.id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -761,15 +757,24 @@ impl Store {
             lectures.push(LectureProgress { id: l.id, no: l.no, title: l.title, slides: l.slides, corrected: l.corrected, cards, questions, attempted, correct });
         }
         lectures.sort_by_key(|l| (l.no.unwrap_or(i64::MAX), l.id));
+        // 약함 판정은 "방금 본 답" 효과를 뺀다:
+        // 문항 = 틀린 문항 목록과 같은 규칙(12시간 지나 맞혀야 회복), 카드 = 하루 이상 지난 복습의 마지막 평가가 "다시"
         let mut map: std::collections::BTreeMap<String, ConceptStat> = Default::default();
-        let mut st = c.prepare(&format!(
-            "SELECT q.concept, 1, {LAST} = 0 FROM questions q JOIN quizzes z ON z.id = q.quiz_id
-               WHERE z.subject_id = ?1 AND q.concept IS NOT NULL AND {LAST} IS NOT NULL
+        let mut st = c.prepare(
+            "SELECT q.concept, 1,
+                    EXISTS (SELECT 1 FROM attempts a WHERE a.question_id = q.id AND a.correct = 0)
+                    AND COALESCE((SELECT MAX(at) FROM attempts a WHERE a.question_id = q.id AND a.correct = 1), 0)
+                        < (SELECT MAX(at) FROM attempts a WHERE a.question_id = q.id AND a.correct = 0) + ?2
+               FROM questions q JOIN quizzes z ON z.id = q.quiz_id
+              WHERE z.subject_id = ?1 AND q.concept IS NOT NULL AND EXISTS (SELECT 1 FROM attempts a WHERE a.question_id = q.id)
              UNION ALL
-             SELECT c.concept, 0, (SELECT r.rating FROM reviews r WHERE r.card_id = c.id ORDER BY r.id DESC LIMIT 1) = 1
-               FROM cards c WHERE c.subject_id = ?1 AND c.concept IS NOT NULL AND c.reps > 0"
-        ))?;
-        for row in st.query_map([subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<bool>>(2)?.unwrap_or(false))))? {
+             SELECT c.concept, 0, (SELECT r.rating FROM reviews r WHERE r.card_id = c.id AND r.elapsed >= 86400 ORDER BY r.id DESC LIMIT 1) = 1
+               FROM cards c
+              WHERE c.subject_id = ?1 AND c.concept IS NOT NULL AND EXISTS (SELECT 1 FROM reviews r WHERE r.card_id = c.id AND r.elapsed >= 86400)",
+        )?;
+        for row in st.query_map(params![subject, WRONG_CLEAR_SECS], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<bool>>(2)?.unwrap_or(false)))
+        })? {
             let (name, is_q, bad) = row?;
             let s = map.entry(name.clone()).or_insert(ConceptStat { name, questions: 0, wrong_questions: 0, cards: 0, again_cards: 0 });
             if is_q {
@@ -780,10 +785,11 @@ impl Store {
                 s.again_cards += bad as i64;
             }
         }
-        let rate = |s: &ConceptStat| (s.wrong_questions + s.again_cards) as f64 / (s.questions + s.cards).max(1) as f64;
         let mut concepts: Vec<ConceptStat> = map.into_values().collect();
-        concepts.sort_by(|a, b| rate(b).total_cmp(&rate(a)).then((b.questions + b.cards).cmp(&(a.questions + a.cards))));
-        Ok(Progress { cards, due, reviews_7d, attempted, correct, lectures, concepts })
+        // 표본이 적으면 덜 확신: (틀림+1)/(전체+2)로 정렬 (1개 틀린 개념이 10개 중 8개 틀린 개념보다 앞서지 않게)
+        let score = |s: &ConceptStat| (s.wrong_questions + s.again_cards + 1) as f64 / (s.questions + s.cards + 2) as f64;
+        concepts.sort_by(|a, b| score(b).total_cmp(&score(a)).then_with(|| a.name.cmp(&b.name)));
+        Ok(Progress { cards, due: upcoming_7d[0], upcoming_7d, questions, attempted, correct, lectures, concepts })
     }
 
     pub fn delete_quiz(&self, id: i64) -> rusqlite::Result<()> {
@@ -1225,12 +1231,12 @@ mod tests {
         assert!(!s.add_attempt(9999, true, "", false, t).unwrap());
         let info = &s.quizzes(subj).unwrap()[0];
         assert_eq!((info.questions, info.attempted, info.correct), (2, 2, 1));
-        assert_eq!(s.wrong_questions(subj).unwrap().iter().map(|q| q.id).collect::<Vec<_>>(), [qs[0].id]);
+        assert_eq!(s.wrong_questions(subj, None).unwrap().iter().map(|q| q.id).collect::<Vec<_>>(), [qs[0].id]);
         s.add_attempt(qs[0].id, true, "2", false, t + 60).unwrap();
-        assert_eq!(s.wrong_questions(subj).unwrap().len(), 1, "해설 본 직후 맞힌 건 아직 틀린 문항");
+        assert_eq!(s.wrong_questions(subj, None).unwrap().len(), 1, "해설 본 직후 맞힌 건 아직 틀린 문항");
         assert_eq!(s.questions(z).unwrap()[0].last_correct, Some(true));
         s.add_attempt(qs[0].id, true, "2", false, t + WRONG_CLEAR_SECS).unwrap();
-        assert!(s.wrong_questions(subj).unwrap().is_empty(), "12시간 뒤 다시 맞히면 빠짐");
+        assert!(s.wrong_questions(subj, None).unwrap().is_empty(), "12시간 뒤 다시 맞히면 빠짐");
         // 채점 바꾸기: 마지막 기록만 교체
         s.add_attempt(qs[1].id, false, "3", true, t + 10).unwrap();
         assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM attempts WHERE question_id = ?1", [qs[1].id], |r| r.get::<_, i64>(0)).unwrap(), 1);
@@ -1255,9 +1261,14 @@ mod tests {
         };
         let ids = s.add_cards(subj, "claude", &[card("a", "포인터"), card("b", "포인터"), card("c", "  while   조건 ")]).unwrap();
         let now = unix_now();
-        s.review_card(ids[0], 1, now).unwrap();
-        s.review_card(ids[1], 3, now).unwrap();
-        s.review_card(ids[2], 3, now).unwrap();
+        let (t0, t2) = (now - 3 * 86_400, now - 86_400);
+        for id in &ids {
+            s.review_card(*id, 3, t0).unwrap();
+        }
+        // a: 이틀 뒤 복습에서 잊음 → 같은 날 다시 맞혀도 약함 / b: 이틀 뒤 기억 / c: 첫 학습만 (집계 안 함)
+        s.review_card(ids[0], 1, t2).unwrap();
+        s.review_card(ids[0], 3, t2 + 600).unwrap();
+        s.review_card(ids[1], 3, t2).unwrap();
         let q = |concept: &str| NewQuestion {
             kind: "short".into(),
             level: None,
@@ -1273,14 +1284,21 @@ mod tests {
         let qs = s.questions(z).unwrap();
         s.add_attempt(qs[0].id, false, "", false, now).unwrap();
         s.add_attempt(qs[1].id, true, "", false, now).unwrap();
+        // 참조: 13시간 전에 틀리고 지금 맞힘 → 회복, 처음 풀이는 틀림
+        s.add_attempt(qs[2].id, false, "", false, now - 13 * 3600).unwrap();
+        s.add_attempt(qs[2].id, true, "", false, now).unwrap();
         let p = s.progress(subj).unwrap();
-        assert_eq!((p.cards, p.attempted, p.correct), (3, 2, 1));
-        assert_eq!(p.reviews_7d[6], 3, "오늘 복습 3번");
-        assert_eq!((p.lectures[0].cards, p.lectures[0].questions, p.lectures[0].attempted), (3, 3, 2));
-        // while 조건: 카드 1(맞음) + 문항 1(틀림) = 1/2, 포인터: 카드 2(다시 1) + 문항 1(맞음) = 1/3, 참조: 안 풂 → 없음
+        assert_eq!((p.cards, p.questions, p.attempted, p.correct), (3, 3, 3, 1), "정답률은 처음 풀이 기준");
+        assert_eq!(p.due, p.upcoming_7d[0]);
+        assert!(p.upcoming_7d.iter().sum::<i64>() <= 3);
+        assert_eq!((p.lectures[0].cards, p.lectures[0].questions, p.lectures[0].attempted, p.lectures[0].correct), (3, 3, 3, 1));
+        // while 조건: 문항 1 틀림 → (1+1)/(1+2) / 포인터: 문항 1 맞음 + 카드 a 약함·b 기억 → 2/5 / 참조: 회복 → 1/3
         let names: Vec<_> = p.concepts.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["while 조건", "포인터"], "공백 정리된 이름, 약한 순");
+        assert_eq!(names, ["while 조건", "포인터", "참조"], "공백 정리된 이름, 약한 순");
         assert_eq!(p.concepts[1], ConceptStat { name: "포인터".into(), questions: 1, wrong_questions: 0, cards: 2, again_cards: 1 });
+        assert_eq!(p.concepts[2].wrong_questions, 0);
+        assert_eq!(s.wrong_questions(subj, Some("while 조건")).unwrap().len(), 1, "개념으로 좁힌 틀린 문항");
+        assert!(s.wrong_questions(subj, Some("포인터")).unwrap().is_empty());
     }
 
     #[test]

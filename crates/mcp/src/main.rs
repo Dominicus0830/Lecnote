@@ -165,6 +165,11 @@ struct QuestionArg {
     concept: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct OptSubject {
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct SaveQuiz {
     /// 퀴즈 제목 (예: "05회차 반복문 확인 퀴즈")
     title: String,
@@ -376,6 +381,41 @@ impl Lecnote {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }
+    }
+
+    #[tool(description = "과목의 개념 이름과 최근 결과(약한 순). 카드·퀴즈를 저장하기 전에 불러 기존 개념 이름을 그대로 쓰고, 약한 개념을 다시 묻는 문항을 만든다.")]
+    async fn list_concepts(&self, Parameters(a): Parameters<OptSubject>) -> R {
+        let subject = match self.target_subject(a.subject).await {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        let subjects: Vec<Value> = match self.call(Method::GET, "/subjects", None).await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(e) => return fail(e),
+        };
+        let Some(id) = subjects.iter().find(|s| s["name"].as_str() == Some(&subject)).and_then(|s| s["id"].as_i64()) else {
+            return fail("과목이 없습니다");
+        };
+        let p: Value = match self.call(Method::GET, &format!("/progress?subject={id}"), None).await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(e) => return fail(e),
+        };
+        let list = p["concepts"].as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            return ok("아직 개념 기록 없음 (카드·문항에 concept를 붙여 저장하고 풀면 쌓인다)");
+        }
+        let mut out = String::from("개념 | 문항 틀림/푼 수 | 카드 다시/복습 수 (약한 순)\n");
+        for c in list {
+            out += &format!(
+                "{} | {}/{} | {}/{}\n",
+                c["name"].as_str().unwrap_or(""),
+                c["wrong_questions"],
+                c["questions"],
+                c["again_cards"],
+                c["cards"]
+            );
+        }
+        ok(out)
     }
 
     #[tool(description = "과목 용어집 (한 줄에 용어 하나, '# claude'는 Claude가 추가한 용어).")]

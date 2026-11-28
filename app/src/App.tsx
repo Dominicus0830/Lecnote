@@ -128,7 +128,7 @@ export default function App() {
         )}
         <div className="min-h-0 flex-1 overflow-auto">
           {quiz && subject ? (
-            <QuizRun key={'quiz' in quiz ? `q${quiz.quiz}` : 'wrong'} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />
+            <QuizRun key={'quiz' in quiz ? `q${quiz.quiz}` : `wrong-${quiz.concept ?? ''}`} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />
           ) : review && subject ? (
             <Review
               key={subject.id}

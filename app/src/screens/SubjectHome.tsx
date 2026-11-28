@@ -4,9 +4,10 @@ import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { errText, postJson, weakRate, type Chat, type Lecture, type Subject } from '@/lib/api'
+import { errText, postJson, weakCount, type Chat, type Lecture, type Subject } from '@/lib/api'
 import { when } from '@/lib/format'
 import { useProgress, WeakList } from './Progress'
+import type { QuizSource } from './Quizzes'
 
 const RECENT = 3
 const ALL = 'all'
@@ -64,10 +65,10 @@ function ReviewRow({ subject, onReview, onCards }: { subject: Subject; onReview:
 }
 
 /** 홈 아래 약한 개념 5개. 개념 기록이 없으면 그리지 않는다 (P7) */
-function WeakConcepts({ subjectId, onProgress }: { subjectId: number; onProgress: () => void }) {
+function WeakConcepts({ subjectId, onProgress, onQuiz }: { subjectId: number; onProgress: () => void; onQuiz: (s: QuizSource) => void }) {
   const { data } = useProgress(subjectId)
   // 다 맞은 개념은 약한 개념이 아니다
-  const weak = data?.concepts.filter((c) => weakRate(c) > 0) ?? []
+  const weak = data?.concepts.filter((c) => weakCount(c) > 0) ?? []
   if (!weak.length) return null
   return (
     <section className="col-span-2">
@@ -77,7 +78,7 @@ function WeakConcepts({ subjectId, onProgress }: { subjectId: number; onProgress
           진도 보기
         </Button>
       </div>
-      <WeakList concepts={weak.slice(0, 5)} />
+      <WeakList subjectId={subjectId} concepts={weak.slice(0, 5)} onQuiz={onQuiz} />
     </section>
   )
 }
@@ -87,6 +88,7 @@ type Props = {
   onReview: () => void
   onCards: () => void
   onProgress: () => void
+  onQuiz: (s: QuizSource) => void
   lectures: Lecture[]
   /** null = 아직 불러오는 중 */
   chats: Chat[] | null
@@ -97,7 +99,7 @@ type Props = {
   onNewChat: () => void
 }
 
-export function SubjectHome({ subject, onReview, onCards, onProgress, lectures, chats, onOpenLecture, onAddLecture, onAllLectures, onOpenChat, onNewChat }: Props) {
+export function SubjectHome({ subject, onReview, onCards, onProgress, onQuiz, lectures, chats, onOpenLecture, onAddLecture, onAllLectures, onOpenChat, onNewChat }: Props) {
   const [allChats, setAllChats] = useState(false)
   const recent = [...lectures].sort((a, b) => (b.no ?? 0) - (a.no ?? 0) || b.id - a.id).slice(0, RECENT)
   const row = 'flex h-10 w-full items-center gap-3 border-b text-left enabled:hover:bg-muted/60 disabled:cursor-default disabled:text-muted-foreground'
@@ -155,7 +157,7 @@ export function SubjectHome({ subject, onReview, onCards, onProgress, lectures, 
           </button>
         )}
       </section>
-      <WeakConcepts subjectId={subject.id} onProgress={onProgress} />
+      <WeakConcepts subjectId={subject.id} onProgress={onProgress} onQuiz={onQuiz} />
     </div>
   )
 }

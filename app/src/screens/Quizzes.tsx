@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { del, errText, getJson, type Question, type Quiz } from '@/lib/api'
 
 /** 무엇을 풀지: 퀴즈 하나 또는 과목의 틀린 문항 */
-export type QuizSource = { quiz: number; title: string } | { wrong: number; title: string }
+export type QuizSource = { quiz: number; title: string } | { wrong: number; title: string; concept?: string }
 
 const date = (t: number) => {
   const d = new Date(t * 1000)

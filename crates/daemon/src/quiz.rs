@@ -58,6 +58,8 @@ pub fn validate(kind: &str, stem: &str, choices: &[String], answer: &Value, expl
 #[derive(Deserialize)]
 pub struct SubjectQ {
     subject: i64,
+    /// 틀린 문항을 이 개념으로 좁힐 때
+    concept: Option<String>,
 }
 
 pub async fn list(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<Json<Vec<QuizInfo>>> {
@@ -70,7 +72,7 @@ pub async fn progress(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<
 }
 
 pub async fn wrong(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<Json<Vec<Question>>> {
-    app.store.lock().unwrap().wrong_questions(q.subject).map(Json).map_err(ise)
+    app.store.lock().unwrap().wrong_questions(q.subject, q.concept.as_deref()).map(Json).map_err(ise)
 }
 
 #[derive(Deserialize)]

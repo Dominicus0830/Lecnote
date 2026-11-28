@@ -247,6 +247,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
             onReview={onReview}
             onCards={() => setTab('cards')}
             onProgress={() => setTab('progress')}
+            onQuiz={onQuiz}
             lectures={lectures}
             chats={chats}
             onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
@@ -272,7 +273,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
 
       {subject && tab === 'progress' && (
         <div role="tabpanel" id="panel-progress" aria-labelledby="tab-progress">
-          <ProgressTab subjectId={subject.id} />
+          <ProgressTab subjectId={subject.id} onReview={onReview} onQuiz={onQuiz} />
         </div>
       )}
 

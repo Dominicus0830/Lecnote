@@ -80,7 +80,9 @@ export function QuizRun({ source, subjectName, onBack }: { source: QuizSource; s
   const nextBtn = useRef<HTMLButtonElement>(null)
 
   const load = () =>
-    getJson<Question[]>('quiz' in source ? `/quizzes/${source.quiz}` : `/quizzes/wrong?subject=${source.wrong}`).then(
+    getJson<Question[]>(
+      'quiz' in source ? `/quizzes/${source.quiz}` : `/quizzes/wrong?subject=${source.wrong}${source.concept ? `&concept=${encodeURIComponent(source.concept)}` : ''}`,
+    ).then(
       (l) => {
         setQs(l)
         setLoadError(null)

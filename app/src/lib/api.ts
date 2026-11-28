@@ -184,20 +184,26 @@ export type Question = {
   last_correct: boolean | null
 }
 
-/** 개념별 최근 결과 (문항은 마지막 풀이, 카드는 마지막 평가) */
+/** 개념별 결과. wrong_questions = 틀린 문항 목록에 있는 문항(12시간 규칙), again_cards = 하루 이상 지난 복습에서 마지막에 "다시" */
 export type ConceptStat = { name: string; questions: number; wrong_questions: number; cards: number; again_cards: number }
+/** attempted·correct는 처음 풀 때 기준 */
 export type LectureProgress = { id: number; no: number | null; title: string; slides: number; corrected: number; cards: number; questions: number; attempted: number; correct: number }
 export type Progress = {
   cards: number
+  /** 오늘 복습할 카드 (= upcoming_7d[0]) */
   due: number
-  /** 최근 7일 복습 평가 수, 오래된 날부터 (마지막 칸이 오늘) */
-  reviews_7d: number[]
+  /** 앞으로 7일 복습 예정, 0칸 = 오늘(밀린 카드 포함) */
+  upcoming_7d: number[]
+  /** 전체 문항 / 푼 문항 / 처음 풀 때 맞힌 문항 */
+  questions: number
   attempted: number
   correct: number
   lectures: LectureProgress[]
-  /** 약한 순 */
+  /** 약한 순 (표본이 적으면 덜 약하게: (틀림+1)/(전체+2)) */
   concepts: ConceptStat[]
 }
 
-/** 개념의 틀린 비율 (0~1) */
-export const weakRate = (c: ConceptStat) => (c.wrong_questions + c.again_cards) / Math.max(1, c.questions + c.cards)
+/** 개념에서 지금 틀린 것으로 남은 수 */
+export const weakCount = (c: ConceptStat) => c.wrong_questions + c.again_cards
+/** 개념의 틀린 비율 (0~1), 표시용 */
+export const weakRate = (c: ConceptStat) => weakCount(c) / Math.max(1, c.questions + c.cards)
