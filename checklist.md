@@ -45,3 +45,12 @@
 - [ ] 교재 매칭: OCR 텍스트 ↔ 쪽 텍스트 대조 (M11 Windows OCR 이후), 직전 확정 쪽 근처 우선
 - [ ] 매칭 없음 기준 0.6을 daemon 설정값으로
 - [ ] 매칭 속도: 205s는 GPU STT(약 33분)와 병렬이면 숨겨짐. 필요하면 dHash 사전 필터
+
+## M5 daemon
+- [x] crates/core: 데이터 폴더(LECNOTE_HOME / %APPDATA%\lecnote), SQLite WAL(lectures, jobs, segments, slides), blake3 캐시
+- [x] 같은 파일(해시)은 같은 강의 → 캐시 재사용. 동시 열기 BUSY 재시도 (테스트 8스레드)
+- [x] crates/daemon: 작업 큐(작업 스레드 1개 = GPU 동시 1개), 모델 1회 로드, STT ∥ 슬라이드 → 매칭 → 정렬 → DB
+- [x] HTTP 127.0.0.1:랜덤포트, Bearer 토큰(OS 난수), daemon.json에 port/token/pid
+- [x] API: POST /jobs, GET /jobs/{id}, GET /jobs/{id}/events (SSE), GET /lectures/{id}
+- [x] E2E (3분 구간): 처음 63.1s / 그대로 0.6s(전부 캐시) / sim만 변경 6.8s(STT 캐시, 슬라이드·매칭만 재실행). 토큰 없으면 401
+- [ ] (M6 이후) MCP용 조회 API, 작업 취소, daemon 자동 실행/종료, 7장 나머지 테이블

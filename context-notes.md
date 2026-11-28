@@ -58,6 +58,13 @@
   - 결과: 강의자료 97%, 교재 25%. 코드 가득한 교재 쪽은 64x64에서 구조가 같아 보이고 필기 덧칠까지 있어 이미지 비교로 안 됨.
     → 교재는 OCR 텍스트 대조가 맞다 (M11).
   - 비PDF 화면(웹캠, 파일 목록, 판서, 웹 문서)은 점수 0.30~0.48. 예외: LMS 페이지 0.769, 다음 강의 목차 0.75 → 기준 0.6이어도 3장은 오매칭.
+- M5 (2026-11-28):
+  - 캐시 키: stt = 파일해시+구간+모델(이름:크기)+beam+lang+용어집, slides = 파일해시+구간+crop+thr+stable+sim,
+    match = slides키+aspect+min_match+PDF해시들. 정렬은 가벼워 캐시 안 함. 캐시는 JSON (임시 파일 → rename).
+  - 같은 파일 = 같은 강의 (media_hash UNIQUE). 경로가 바뀌어도 캐시가 산다.
+  - 함정: 두 연결이 동시에 처음 열면 WAL 전환/CREATE TABLE이 busy_timeout을 무시하고 즉시 BUSY (교착 회피). → 초기화만 재시도.
+  - 작업 스레드는 std 스레드 + mpsc, HTTP는 tokio. 무거운 일은 tokio에 안 올린다.
+  - SSE: broadcast 채널 하나에 모든 job, 구독 시 해당 job만 필터 + 현재 상태 1건 먼저.
 - Canvas 연동 아이디어와 learningx-downloader 검토: docs/canvas-integration.md
 - Q0 No-go. 스파이크 코드에 창 절단 무한 루프 버그가 있었음 (look == win일 때 start에 머묾). 1시간 낭비. 수정 + 테스트 추가.
   외부 프로세스 벤치는 항상 타임아웃을 건다.

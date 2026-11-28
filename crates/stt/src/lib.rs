@@ -6,14 +6,14 @@ use std::process::{Command, Stdio};
 pub use whisper_rs::WhisperError;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Word {
     pub text: String,
     /// 단어를 이루는 BPE 토큰 확률의 최솟값. 조각 하나만 틀려도 잡히도록 평균이 아닌 min.
     pub p: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Segment {
     pub start_ms: i64,
     pub end_ms: i64,

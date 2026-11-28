@@ -11,3 +11,5 @@ vulkan = ["whisper-rs/vulkan"]
 [dependencies]
 # whisper.cpp 바인딩. 로컬 GPU 음성 인식의 핵심.
 whisper-rs = "0.16"
+# 인식 결과를 daemon 캐시 파일로 저장
+serde = { version = "1", features = ["derive"] }
