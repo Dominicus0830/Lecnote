@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS cards (
   lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER,
   kind TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL DEFAULT '', author TEXT NOT NULL,
   due INTEGER NOT NULL, stability REAL, difficulty REAL, reps INTEGER NOT NULL DEFAULT 0, lapses INTEGER NOT NULL DEFAULT 0,
-  last_review INTEGER, created_at INTEGER NOT NULL, UNIQUE (subject_id, front));
+  last_review INTEGER, created_at INTEGER NOT NULL, concept TEXT, UNIQUE (subject_id, front));
 -- 복습 기록 (나중에 진도 화면·가중치 조정에 쓴다)
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE, rating INTEGER NOT NULL,
@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS quizzes (
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY, quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
   kind TEXT NOT NULL, level TEXT, stem TEXT NOT NULL, choices TEXT, answer TEXT NOT NULL, explanation TEXT NOT NULL,
-  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER);
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER, concept TEXT);
 -- 풀이 기록. 문항의 마지막 기록이 틀림이면 \"틀린 문항\"
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
@@ -212,6 +212,8 @@ pub struct NewCard {
     pub back: String,
     pub lecture_id: Option<i64>,
     pub slide_no: Option<i64>,
+    /// 개념 이름 (약한 개념 집계용, 선택)
+    pub concept: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -232,6 +234,7 @@ pub struct Card {
     pub reps: i64,
     pub lapses: i64,
     pub last_review: Option<i64>,
+    pub concept: Option<String>,
 }
 
 impl Card {
@@ -247,7 +250,7 @@ impl Card {
 }
 
 const CARD_COLS: &str = "SELECT c.id, c.subject_id, c.lecture_id, l.no, c.slide_no, c.kind, c.front, c.back, c.author, c.due,
-    c.stability, c.difficulty, c.reps, c.lapses, c.last_review FROM cards c LEFT JOIN lectures l ON l.id = c.lecture_id";
+    c.stability, c.difficulty, c.reps, c.lapses, c.last_review, c.concept FROM cards c LEFT JOIN lectures l ON l.id = c.lecture_id";
 
 fn card_row(r: &rusqlite::Row) -> rusqlite::Result<Card> {
     Ok(Card {
@@ -266,6 +269,7 @@ fn card_row(r: &rusqlite::Row) -> rusqlite::Result<Card> {
         reps: r.get(12)?,
         lapses: r.get(13)?,
         last_review: r.get(14)?,
+        concept: r.get(15)?,
     })
 }
 
@@ -278,6 +282,7 @@ pub struct NewQuestion {
     pub explanation: String,
     pub lecture_id: Option<i64>,
     pub slide_no: Option<i64>,
+    pub concept: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -309,6 +314,7 @@ pub struct Question {
     pub slide_no: Option<i64>,
     /// 마지막 풀이 결과 (안 풀었으면 None)
     pub last_correct: Option<bool>,
+    pub concept: Option<String>,
 }
 
 /// 틀린 문항에서 빠지려면 마지막으로 틀린 뒤 이만큼 지나 맞혀야 한다
@@ -316,7 +322,7 @@ pub const WRONG_CLEAR_SECS: i64 = 12 * 3600;
 
 /// 문항 + 마지막 풀이 결과
 const QUESTION_COLS: &str = "SELECT q.id, q.quiz_id, q.kind, q.level, q.stem, q.choices, q.answer, q.explanation, q.lecture_id, l.no, q.slide_no,
-    (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1)
+    (SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1), q.concept
     FROM questions q LEFT JOIN lectures l ON l.id = q.lecture_id";
 
 fn question_row(r: &rusqlite::Row) -> rusqlite::Result<Question> {
@@ -334,7 +340,52 @@ fn question_row(r: &rusqlite::Row) -> rusqlite::Result<Question> {
         lecture_no: r.get(9)?,
         slide_no: r.get(10)?,
         last_correct: r.get(11)?,
+        concept: r.get(12)?,
     })
+}
+
+/// 개념 이름 정리: 앞뒤·연속 공백, 30자까지, 비면 None (같은 개념이 다른 이름으로 갈리지 않게)
+fn concept_name(c: &Option<String>) -> Option<String> {
+    let s = c.as_deref()?.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!s.is_empty()).then(|| s.chars().take(30).collect())
+}
+
+/// 개념별 최근 결과: 문항은 마지막 풀이, 카드는 마지막 평가 기준
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ConceptStat {
+    pub name: String,
+    /// 풀어 본 문항 / 그중 마지막 풀이가 틀린 문항
+    pub questions: i64,
+    pub wrong_questions: i64,
+    /// 복습한 카드 / 그중 마지막 평가가 "다시"인 카드
+    pub cards: i64,
+    pub again_cards: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LectureProgress {
+    pub id: i64,
+    pub no: Option<i64>,
+    pub title: String,
+    pub slides: i64,
+    pub corrected: i64,
+    pub cards: i64,
+    pub questions: i64,
+    pub attempted: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Progress {
+    pub cards: i64,
+    pub due: i64,
+    /// 최근 7일 복습 평가 수 / 그날그날 (오래된 날부터 7칸, 현지 날짜)
+    pub reviews_7d: Vec<i64>,
+    pub attempted: i64,
+    pub correct: i64,
+    pub lectures: Vec<LectureProgress>,
+    /// 약한 순 (틀린 비율 높은 것 먼저)
+    pub concepts: Vec<ConceptStat>,
 }
 
 pub fn unix_now() -> i64 {
@@ -394,7 +445,7 @@ impl Store {
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
             [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
-             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT")]
+             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT")]
         {
             let has: bool = conn.query_row(
                 &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -515,9 +566,9 @@ impl Store {
         let mut ids = Vec::new();
         for c in cards {
             let n = self.conn.execute(
-                "INSERT OR IGNORE INTO cards (subject_id, lecture_id, slide_no, kind, front, back, author, due, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                params![subject, c.lecture_id, c.slide_no, c.kind, c.front.trim(), c.back.trim(), author, now],
+                "INSERT OR IGNORE INTO cards (subject_id, lecture_id, slide_no, kind, front, back, author, due, created_at, concept)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+                params![subject, c.lecture_id, c.slide_no, c.kind, c.front.trim(), c.back.trim(), author, now, concept_name(&c.concept)],
             )?;
             if n > 0 {
                 ids.push(self.conn.last_insert_rowid());
@@ -599,9 +650,9 @@ impl Store {
         for (i, q) in qs.iter().enumerate() {
             let choices = (q.kind == "mcq").then(|| serde_json::to_string(&q.choices).unwrap_or_default());
             tx.execute(
-                "INSERT INTO questions (quiz_id, idx, kind, level, stem, choices, answer, explanation, lecture_id, slide_no)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![id, i as i64, q.kind, q.level, q.stem.trim(), choices, q.answer.trim(), q.explanation.trim(), q.lecture_id.or(lecture), q.slide_no],
+                "INSERT INTO questions (quiz_id, idx, kind, level, stem, choices, answer, explanation, lecture_id, slide_no, concept)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![id, i as i64, q.kind, q.level, q.stem.trim(), choices, q.answer.trim(), q.explanation.trim(), q.lecture_id.or(lecture), q.slide_no, concept_name(&q.concept)],
             )?;
         }
         tx.commit()?;
@@ -668,6 +719,71 @@ impl Store {
             params![question, now, correct, response],
         )?;
         Ok(n > 0)
+    }
+
+    /// 과목 진도: 카드·퀴즈 합계, 최근 7일 복습, 회차별, 개념별(약한 순)
+    pub fn progress(&self, subject: i64) -> rusqlite::Result<Progress> {
+        let c = &self.conn;
+        let one = |sql: &str| c.query_row(sql, [subject], |r| r.get::<_, i64>(0));
+        let cards = one("SELECT COUNT(*) FROM cards WHERE subject_id = ?1")?;
+        let until = day_end(c)?;
+        let due = c.query_row("SELECT COUNT(*) FROM cards WHERE subject_id = ?1 AND due < ?2", params![subject, until], |r| r.get(0))?;
+        let mut reviews_7d = vec![0; 7];
+        let mut st = c.prepare(
+            "SELECT CAST(julianday(date('now', 'localtime')) - julianday(date(r.at, 'unixepoch', 'localtime')) AS INTEGER) AS ago, COUNT(*)
+             FROM reviews r JOIN cards c ON c.id = r.card_id WHERE c.subject_id = ?1 GROUP BY ago HAVING ago BETWEEN 0 AND 6",
+        )?;
+        for row in st.query_map([subject], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (ago, n) = row?;
+            reviews_7d[6 - ago as usize] = n;
+        }
+        // 문항의 마지막 풀이 결과
+        const LAST: &str = "(SELECT a.correct FROM attempts a WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1)";
+        let (attempted, correct) = c.query_row(
+            &format!(
+                "SELECT COUNT({LAST}), COALESCE(SUM({LAST} = 1), 0) FROM questions q JOIN quizzes z ON z.id = q.quiz_id WHERE z.subject_id = ?1"
+            ),
+            [subject],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut lectures = Vec::new();
+        for l in self.list_lectures()?.into_iter().filter(|l| l.subject_id == Some(subject)) {
+            let (cards, questions, attempted, correct) = c.query_row(
+                &format!(
+                    "SELECT (SELECT COUNT(*) FROM cards WHERE lecture_id = ?1),
+                            (SELECT COUNT(*) FROM questions WHERE lecture_id = ?1),
+                            (SELECT COUNT({LAST}) FROM questions q WHERE q.lecture_id = ?1),
+                            (SELECT COALESCE(SUM({LAST} = 1), 0) FROM questions q WHERE q.lecture_id = ?1)"
+                ),
+                [l.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            lectures.push(LectureProgress { id: l.id, no: l.no, title: l.title, slides: l.slides, corrected: l.corrected, cards, questions, attempted, correct });
+        }
+        lectures.sort_by_key(|l| (l.no.unwrap_or(i64::MAX), l.id));
+        let mut map: std::collections::BTreeMap<String, ConceptStat> = Default::default();
+        let mut st = c.prepare(&format!(
+            "SELECT q.concept, 1, {LAST} = 0 FROM questions q JOIN quizzes z ON z.id = q.quiz_id
+               WHERE z.subject_id = ?1 AND q.concept IS NOT NULL AND {LAST} IS NOT NULL
+             UNION ALL
+             SELECT c.concept, 0, (SELECT r.rating FROM reviews r WHERE r.card_id = c.id ORDER BY r.id DESC LIMIT 1) = 1
+               FROM cards c WHERE c.subject_id = ?1 AND c.concept IS NOT NULL AND c.reps > 0"
+        ))?;
+        for row in st.query_map([subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<bool>>(2)?.unwrap_or(false))))? {
+            let (name, is_q, bad) = row?;
+            let s = map.entry(name.clone()).or_insert(ConceptStat { name, questions: 0, wrong_questions: 0, cards: 0, again_cards: 0 });
+            if is_q {
+                s.questions += 1;
+                s.wrong_questions += bad as i64;
+            } else {
+                s.cards += 1;
+                s.again_cards += bad as i64;
+            }
+        }
+        let rate = |s: &ConceptStat| (s.wrong_questions + s.again_cards) as f64 / (s.questions + s.cards).max(1) as f64;
+        let mut concepts: Vec<ConceptStat> = map.into_values().collect();
+        concepts.sort_by(|a, b| rate(b).total_cmp(&rate(a)).then((b.questions + b.cards).cmp(&(a.questions + a.cards))));
+        Ok(Progress { cards, due, reviews_7d, attempted, correct, lectures, concepts })
     }
 
     pub fn delete_quiz(&self, id: i64) -> rusqlite::Result<()> {
@@ -1040,7 +1156,7 @@ mod tests {
     fn cards_dedupe_review_and_cascade() {
         let s = Store::open(Path::new(":memory:")).unwrap();
         let subj = s.ensure_subject("C++").unwrap();
-        let card = |front: &str| NewCard { kind: "qa".into(), front: front.into(), back: "답".into(), lecture_id: None, slide_no: None };
+        let card = |front: &str| NewCard { kind: "qa".into(), front: front.into(), back: "답".into(), lecture_id: None, slide_no: None, concept: None };
         let ids = s.add_cards(subj, "claude", &[card("포인터란?"), card(" 포인터란? "), card("참조란?")]).unwrap();
         assert_eq!(ids.len(), 2, "앞면이 같으면 건너뛴다");
         let sub = &s.list_subjects().unwrap()[0];
@@ -1065,7 +1181,7 @@ mod tests {
     fn undo_restores_card_before_last_review() {
         let s = Store::open(Path::new(":memory:")).unwrap();
         let subj = s.ensure_subject("C++").unwrap();
-        let id = s.add_cards(subj, "user", &[NewCard { kind: "qa".into(), front: "q".into(), back: "a".into(), lecture_id: None, slide_no: None }]).unwrap()[0];
+        let id = s.add_cards(subj, "user", &[NewCard { kind: "qa".into(), front: "q".into(), back: "a".into(), lecture_id: None, slide_no: None, concept: None }]).unwrap()[0];
         assert!(!s.undo_review(id).unwrap(), "평가가 없으면 되돌릴 것 없음");
         let now = unix_now();
         s.review_card(id, 3, now).unwrap();
@@ -1095,6 +1211,7 @@ mod tests {
             explanation: "해설".into(),
             lecture_id: None,
             slide_no: Some(3),
+            concept: Some(" 반복  조건 ".into()),
         };
         let z = s.add_quiz(subj, Some(lec), "5주차 퀴즈", "claude", &[q("mcq", "2"), q("short", "i는 3")]).unwrap();
         let qs = s.questions(z).unwrap();
@@ -1120,6 +1237,50 @@ mod tests {
         assert_eq!(s.questions(z).unwrap()[1].last_correct, Some(false));
         s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
         assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM attempts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn progress_ranks_weak_concepts() {
+        let mut s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let lec = s.upsert_lecture("5주차", "a", "h", "video").unwrap();
+        s.set_subject(lec, Some("C++")).unwrap();
+        let card = |front: &str, concept: &str| NewCard {
+            kind: "qa".into(),
+            front: front.into(),
+            back: "a".into(),
+            lecture_id: Some(lec),
+            slide_no: None,
+            concept: Some(concept.into()),
+        };
+        let ids = s.add_cards(subj, "claude", &[card("a", "포인터"), card("b", "포인터"), card("c", "  while   조건 ")]).unwrap();
+        let now = unix_now();
+        s.review_card(ids[0], 1, now).unwrap();
+        s.review_card(ids[1], 3, now).unwrap();
+        s.review_card(ids[2], 3, now).unwrap();
+        let q = |concept: &str| NewQuestion {
+            kind: "short".into(),
+            level: None,
+            stem: "q".into(),
+            choices: vec![],
+            answer: "a".into(),
+            explanation: "e".into(),
+            lecture_id: None,
+            slide_no: None,
+            concept: Some(concept.into()),
+        };
+        let z = s.add_quiz(subj, Some(lec), "퀴즈", "claude", &[q("while 조건"), q("포인터"), q("참조")]).unwrap();
+        let qs = s.questions(z).unwrap();
+        s.add_attempt(qs[0].id, false, "", false, now).unwrap();
+        s.add_attempt(qs[1].id, true, "", false, now).unwrap();
+        let p = s.progress(subj).unwrap();
+        assert_eq!((p.cards, p.attempted, p.correct), (3, 2, 1));
+        assert_eq!(p.reviews_7d[6], 3, "오늘 복습 3번");
+        assert_eq!((p.lectures[0].cards, p.lectures[0].questions, p.lectures[0].attempted), (3, 3, 2));
+        // while 조건: 카드 1(맞음) + 문항 1(틀림) = 1/2, 포인터: 카드 2(다시 1) + 문항 1(맞음) = 1/3, 참조: 안 풂 → 없음
+        let names: Vec<_> = p.concepts.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["while 조건", "포인터"], "공백 정리된 이름, 약한 순");
+        assert_eq!(p.concepts[1], ConceptStat { name: "포인터".into(), questions: 1, wrong_questions: 0, cards: 2, again_cards: 1 });
     }
 
     #[test]

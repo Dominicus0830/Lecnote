@@ -1,4 +1,4 @@
-// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드 / 퀴즈)
+// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드 / 퀴즈 / 진도)
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -11,6 +11,7 @@ import { del, errText, isTauri, patchJson, type Chat, type Lecture, type Subject
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
 import { Cards } from './Cards'
+import { Progress as ProgressTab } from './Progress'
 import { Quizzes, type QuizSource } from './Quizzes'
 import { SubjectHome } from './SubjectHome'
 
@@ -83,9 +84,9 @@ type Props = {
   onQuiz: (s: QuizSource) => void
 }
 
-export type Tab = 'home' | 'sessions' | 'cards' | 'quiz'
-const TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz']
-const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈' }
+export type Tab = 'home' | 'sessions' | 'cards' | 'quiz' | 'progress'
+const TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz', 'progress']
+const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', progress: '진도' }
 
 export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onQuiz }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
@@ -245,6 +246,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
             subject={subject}
             onReview={onReview}
             onCards={() => setTab('cards')}
+            onProgress={() => setTab('progress')}
             lectures={lectures}
             chats={chats}
             onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
@@ -265,6 +267,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {subject && tab === 'quiz' && (
         <div role="tabpanel" id="panel-quiz" aria-labelledby="tab-quiz">
           <Quizzes subjectId={subject.id} onRun={onQuiz} />
+        </div>
+      )}
+
+      {subject && tab === 'progress' && (
+        <div role="tabpanel" id="panel-progress" aria-labelledby="tab-progress">
+          <ProgressTab subjectId={subject.id} />
         </div>
       )}
 

@@ -133,6 +133,8 @@ struct CardArg {
     lecture_id: Option<i64>,
     /// 근거 슬라이드 번호 (선택)
     slide_no: Option<i64>,
+    /// 카드가 다루는 개념 이름 (2~15자, 같은 개념은 늘 같은 이름. 약한 개념 집계용)
+    concept: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct AddCards {
@@ -159,6 +161,8 @@ struct QuestionArg {
     lecture_id: Option<i64>,
     /// 근거 슬라이드 번호
     slide_no: Option<i64>,
+    /// 묻는 개념 이름 (2~15자, 같은 개념은 늘 같은 이름. 약한 개념 집계용)
+    concept: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct SaveQuiz {

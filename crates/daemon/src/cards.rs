@@ -79,6 +79,7 @@ pub struct CardIn {
     back: String,
     lecture_id: Option<i64>,
     slide_no: Option<i64>,
+    concept: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +132,7 @@ pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Valu
             invalid.push(json!({ "index": i, "reason": format!("회차 {l}는 이 과목 회차가 아닙니다.") }));
             continue;
         }
-        ok.push(NewCard { kind: c.kind, front: c.front, back: c.back, lecture_id: c.lecture_id, slide_no: c.slide_no.filter(|_| c.lecture_id.is_some()) });
+        ok.push(NewCard { kind: c.kind, front: c.front, back: c.back, lecture_id: c.lecture_id, slide_no: c.slide_no.filter(|_| c.lecture_id.is_some()), concept: c.concept });
     }
     let ids = s.add_cards(subject, author, &ok).map_err(ise)?;
     Ok(Json(json!({ "added": ids.len(), "duplicate": ok.len() - ids.len(), "invalid": invalid, "ids": ids })))

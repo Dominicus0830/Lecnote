@@ -183,3 +183,21 @@ export type Question = {
   slide_no: number | null
   last_correct: boolean | null
 }
+
+/** 개념별 최근 결과 (문항은 마지막 풀이, 카드는 마지막 평가) */
+export type ConceptStat = { name: string; questions: number; wrong_questions: number; cards: number; again_cards: number }
+export type LectureProgress = { id: number; no: number | null; title: string; slides: number; corrected: number; cards: number; questions: number; attempted: number; correct: number }
+export type Progress = {
+  cards: number
+  due: number
+  /** 최근 7일 복습 평가 수, 오래된 날부터 (마지막 칸이 오늘) */
+  reviews_7d: number[]
+  attempted: number
+  correct: number
+  lectures: LectureProgress[]
+  /** 약한 순 */
+  concepts: ConceptStat[]
+}
+
+/** 개념의 틀린 비율 (0~1) */
+export const weakRate = (c: ConceptStat) => (c.wrong_questions + c.again_cards) / Math.max(1, c.questions + c.cards)

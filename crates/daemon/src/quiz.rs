@@ -1,4 +1,4 @@
-// 퀴즈 HTTP 핸들러: 목록/저장(MCP)/문항/삭제/풀이 기록/틀린 문항. 객관식 채점은 앱이, 단답은 사용자가 스스로
+// 퀴즈·진도 HTTP 핸들러: 목록/저장(MCP)/문항/삭제/풀이 기록/틀린 문항/과목 진도. 객관식 채점은 앱이, 단답은 사용자가 스스로
 
 use crate::App;
 use crate::cards::{Res, bad, ise, lecture_in, resolve_subject};
@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use lecnote_core::{NewQuestion, Question, QuizInfo, unix_now};
+use lecnote_core::{NewQuestion, Progress, Question, QuizInfo, unix_now};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -64,6 +64,11 @@ pub async fn list(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<Json
     app.store.lock().unwrap().quizzes(q.subject).map(Json).map_err(ise)
 }
 
+/// 과목 진도 (카드·퀴즈 합계, 7일 복습, 회차별, 약한 개념)
+pub async fn progress(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<Json<Progress>> {
+    app.store.lock().unwrap().progress(q.subject).map(Json).map_err(ise)
+}
+
 pub async fn wrong(State(app): State<App>, Query(q): Query<SubjectQ>) -> Res<Json<Vec<Question>>> {
     app.store.lock().unwrap().wrong_questions(q.subject).map(Json).map_err(ise)
 }
@@ -79,6 +84,7 @@ pub struct QuestionIn {
     explanation: String,
     lecture_id: Option<i64>,
     slide_no: Option<i64>,
+    concept: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +139,7 @@ pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Valu
             explanation: q.explanation,
             lecture_id: q.lecture_id,
             slide_no: q.slide_no,
+            concept: q.concept,
         });
     }
     if ok.is_empty() {

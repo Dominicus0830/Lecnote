@@ -101,6 +101,7 @@ async fn main() {
         .route("/cards/{id}/undo", post(cards::undo))
         .route("/quizzes", get(quiz::list).post(quiz::add))
         .route("/quizzes/wrong", get(quiz::wrong))
+        .route("/progress", get(quiz::progress))
         .route("/quizzes/{id}", get(quiz::get).delete(quiz::delete))
         .route("/questions/{id}/attempt", post(quiz::attempt))
         .route("/subjects", get(api::subjects).post(api::add_subject))
