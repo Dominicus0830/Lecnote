@@ -1,0 +1,411 @@
+// 학습 대화: 대화마다 Claude Code를 headless(stream-json)로 띄워 메시지를 주고받고, 출력 NDJSON을 화면 이벤트로 바꿔 흘려보낸다 (PROMPT 10장)
+// 동시 2개, 10분 유휴면 종료, 종료된 대화에 다시 말하면 --resume. 사용자 설정의 훅·플러그인은 --setting-sources local + 빈 작업 폴더로 차단.
+
+use lecnote_core::{Store, home};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::broadcast;
+
+const MAX_ALIVE: usize = 2;
+const IDLE: Duration = Duration::from_secs(600);
+
+/// 화면으로 가는 대화 이벤트
+#[derive(Clone, Debug, Serialize)]
+pub struct ChatEv {
+    pub chat: i64,
+    /// text(답 글자 조각) | tool(도구 호출 시작) | tool_done | message(답 한 덩어리 저장됨) | done(한 턴 끝) | error | stopped
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub data: Value,
+}
+
+struct Proc {
+    /// 쓰는 동안(await) std 잠금을 들고 있지 않게 따로 감싼다
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
+    /// 들고만 있다가 Proc이 빠질 때 kill_on_drop으로 프로세스 종료
+    _child: Child,
+    last: Instant,
+    busy: bool,
+    /// 같은 대화를 다시 띄웠을 때 이전 프로세스의 종료 처리가 새 것을 지우지 않게
+    generation: u64,
+}
+
+#[derive(Clone)]
+pub struct Chats {
+    procs: Arc<Mutex<HashMap<i64, Proc>>>,
+    pub tx: broadcast::Sender<ChatEv>,
+    store: Arc<Mutex<Store>>,
+    next_gen: Arc<Mutex<u64>>,
+}
+
+/// 세션 범위 안내문 (PROMPT 10.4)
+fn scope_prompt(scope: &str) -> String {
+    format!(
+        "너는 lecnote 앱 안의 학습 도우미다. 범위: {scope}.\n\
+         - 강의 데이터는 lecnote MCP 도구로만 가져온다. get_slides는 한 번에 최대 5장씩, 필요한 부분만.\n\
+         - get_slide_image는 텍스트로 판단이 안 될 때만 쓴다.\n\
+         - 전사의 저신뢰 단어는 근거가 없으면 추측하지 말고 [?원문]으로 남긴다.\n\
+         - 한국어로, 짧은 문장과 표 위주로 답한다. 슬라이드 번호(#3)와 시각(12:34)을 근거로 붙인다.\n"
+    )
+}
+
+/// 도구 입력을 한 줄로: `lecture_id=1 from=1 to=5`
+fn brief(input: &Value) -> String {
+    input.as_object().map_or(String::new(), |o| {
+        o.iter()
+            .map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), |s| s.chars().take(40).collect())))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+pub fn uuid4() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("OS 난수 실패");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+impl Chats {
+    pub fn new(store: Arc<Mutex<Store>>) -> Self {
+        let c = Self { procs: Arc::default(), tx: broadcast::channel(1024).0, store, next_gen: Arc::default() };
+        // 10분 넘게 말이 없는 대화는 프로세스를 내린다. 다음 메시지 때 --resume으로 다시 뜬다.
+        let me = c.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let mut p = me.procs.lock().unwrap();
+                p.retain(|_, x| x.busy || x.last.elapsed() < IDLE);
+            }
+        });
+        c
+    }
+
+    fn emit(&self, chat: i64, kind: &'static str, data: Value) {
+        let _ = self.tx.send(ChatEv { chat, kind, data });
+    }
+
+    pub fn running(&self) -> Vec<(i64, bool)> {
+        self.procs.lock().unwrap().iter().map(|(k, p)| (*k, p.busy)).collect()
+    }
+
+    /// 사용자 메시지 저장 → 프로세스(없으면 띄움)에 전달
+    pub async fn send(&self, chat: i64, text: &str) -> Result<(), String> {
+        {
+            let s = self.store.lock().unwrap();
+            let info = s.chats(None, Some(chat)).map_err(|e| e.to_string())?.pop().ok_or("대화 없음")?;
+            if info.title.is_empty() {
+                let t: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+                s.set_chat_title(chat, &t).map_err(|e| e.to_string())?;
+            }
+            s.add_message(chat, "user", text, None).map_err(|e| e.to_string())?;
+        }
+        let line = json!({ "type": "user", "message": { "role": "user", "content": text } }).to_string() + "\n";
+        // 살아 있던 프로세스가 그새 죽었으면 쓰기가 실패한다 → 한 번 새로 띄워 다시 쓴다
+        for _ in 0..2 {
+            if !self.procs.lock().unwrap().contains_key(&chat) {
+                self.spawn(chat)?;
+            }
+            let stdin = {
+                let mut p = self.procs.lock().unwrap();
+                let Some(x) = p.get_mut(&chat) else { continue };
+                x.busy = true;
+                x.last = Instant::now();
+                x.stdin.clone()
+            };
+            let mut w = stdin.lock().await;
+            let ok = w.write_all(line.as_bytes()).await.is_ok() && w.flush().await.is_ok();
+            if ok {
+                return Ok(());
+            }
+            self.procs.lock().unwrap().remove(&chat);
+        }
+        Err("Claude Code에 메시지를 보내지 못했습니다.".into())
+    }
+
+    /// 답하는 중이면 멈춘다 (프로세스 종료, 다음 메시지 때 --resume)
+    pub fn stop(&self, chat: i64) {
+        if self.procs.lock().unwrap().remove(&chat).is_some() {
+            self.emit(chat, "stopped", Value::Null);
+        }
+    }
+
+    fn spawn(&self, chat: i64) -> Result<(), String> {
+        let (info, scope) = {
+            let s = self.store.lock().unwrap();
+            let info = s.chats(None, Some(chat)).map_err(|e| e.to_string())?.pop().ok_or("대화 없음")?;
+            let scope = match info.lecture_id {
+                Some(l) => format!("lecture:{l}"),
+                None => format!("subject:{}", s.subject_name(info.subject_id).map_err(|e| e.to_string())?.unwrap_or_default()),
+            };
+            (info, scope)
+        };
+        {
+            // 동시 2개: 넘치면 쉬고 있는 것 중 가장 오래된 것을 내린다
+            let mut p = self.procs.lock().unwrap();
+            if p.len() >= MAX_ALIVE {
+                let old = p.iter().filter(|(_, x)| !x.busy).min_by_key(|(_, x)| x.last).map(|(k, _)| *k);
+                match old {
+                    Some(k) => {
+                        p.remove(&k);
+                    }
+                    None => return Err("다른 대화 2개가 답하는 중입니다. 끝난 뒤 다시 보내세요.".into()),
+                }
+            }
+        }
+
+        // 대화별 작업 폴더: 프로젝트 CLAUDE.md·로컬 설정이 없는 빈 곳
+        let dir = home().join("chats").join(chat.to_string());
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mcp_exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("lecnote-mcp.exe");
+        let mcp = json!({ "mcpServers": { "lecnote": {
+            "command": mcp_exe, "args": [],
+            "env": { "LECNOTE_SCOPE": scope, "LECNOTE_HOME": home() }
+        }}});
+        std::fs::write(dir.join("mcp.json"), mcp.to_string()).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("scope.md"), scope_prompt(&scope)).map_err(|e| e.to_string())?;
+
+        let mut cmd = Command::new("claude");
+        cmd.current_dir(&dir)
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+            .args(["--mcp-config", "mcp.json", "--strict-mcp-config", "--setting-sources", "local"])
+            .args(["--allowedTools", "mcp__lecnote__*", "--disallowedTools", "Bash,Edit,Write,WebFetch,WebSearch,NotebookEdit"])
+            .args(["--append-system-prompt-file", "scope.md"])
+            .args(if info.started { ["--resume", &info.claude_sid] } else { ["--session-id", &info.claude_sid] })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: 콘솔 창이 뜨지 않게
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Claude Code를 찾을 수 없습니다. 설치한 뒤 터미널에서 claude를 한 번 실행해 로그인하세요.".to_string()
+            } else {
+                format!("Claude Code 실행 실패: {e}")
+            }
+        })?;
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let generation = {
+            let mut g = self.next_gen.lock().unwrap();
+            *g += 1;
+            *g
+        };
+        self.procs.lock().unwrap().insert(chat, Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), _child: child, last: Instant::now(), busy: false, generation });
+
+        // stderr는 마지막 몇 줄만 들고 있다가 비정상 종료 때 보여 준다
+        let err_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let tail = err_tail.clone();
+            tokio::spawn(async move {
+                let mut r = BufReader::new(stderr).lines();
+                while let Ok(Some(l)) = r.next_line().await {
+                    let mut t = tail.lock().unwrap();
+                    t.push(l);
+                    if t.len() > 5 {
+                        t.remove(0);
+                    }
+                }
+            });
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut r = BufReader::new(stdout).lines();
+            let mut tools: HashMap<String, (String, String)> = HashMap::new();
+            while let Ok(Some(l)) = r.next_line().await {
+                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+                me.handle(chat, &v, &mut tools);
+            }
+            // 출력이 끝남 = 프로세스 종료. 답하는 중이었는데 끝났으면 오류로 알린다
+            let was = {
+                let mut p = me.procs.lock().unwrap();
+                match p.get(&chat) {
+                    Some(x) if x.generation == generation => p.remove(&chat).map(|x| x.busy),
+                    _ => None,
+                }
+            };
+            if was == Some(true) {
+                let tail = err_tail.lock().unwrap().join(" / ");
+                let msg = format!("Claude Code가 응답 도중 종료되었습니다. {tail}");
+                let _ = me.store.lock().unwrap().add_message(chat, "error", &msg, None);
+                me.emit(chat, "error", json!({ "text": msg }));
+            }
+        });
+        Ok(())
+    }
+
+    /// stream-json 한 줄 → 저장 + 화면 이벤트
+    fn handle(&self, chat: i64, v: &Value, tools: &mut HashMap<String, (String, String)>) {
+        match v["type"].as_str() {
+            Some("stream_event") if v["event"]["delta"]["type"] == "text_delta" => {
+                self.emit(chat, "text", json!({ "text": v["event"]["delta"]["text"] }));
+            }
+            Some("assistant") => {
+                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                    match b["type"].as_str() {
+                        Some("text") => {
+                            let text = b["text"].as_str().unwrap_or("");
+                            if text.trim().is_empty() {
+                                continue;
+                            }
+                            let id = self.store.lock().unwrap().add_message(chat, "assistant", text, None).unwrap_or(0);
+                            self.emit(chat, "message", json!({ "id": id, "text": text }));
+                        }
+                        // lecnote 도구만 보여 준다 (ToolSearch 같은 내부 도구는 숨김)
+                        Some("tool_use") => {
+                            let Some(name) = b["name"].as_str().and_then(|n| n.strip_prefix("mcp__lecnote__")) else { continue };
+                            let id = b["id"].as_str().unwrap_or("").to_string();
+                            let input = brief(&b["input"]);
+                            self.emit(chat, "tool", json!({ "id": id, "name": name, "input": input }));
+                            tools.insert(id, (name.to_string(), input));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("user") => {
+                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                    if b["type"] != "tool_result" {
+                        continue;
+                    }
+                    let id = b["tool_use_id"].as_str().unwrap_or("");
+                    let Some((name, input)) = tools.remove(id) else { continue };
+                    let ok = !b["is_error"].as_bool().unwrap_or(false);
+                    let meta = json!({ "name": name, "input": input, "ok": ok });
+                    let _ = self.store.lock().unwrap().add_message(chat, "tool", "", Some(&meta));
+                    self.emit(chat, "tool_done", json!({ "id": id, "ok": ok }));
+                }
+            }
+            Some("result") => {
+                if let Some(x) = self.procs.lock().unwrap().get_mut(&chat) {
+                    x.busy = false;
+                    x.last = Instant::now();
+                }
+                let u = &v["usage"];
+                let tin = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().map(|k| u[k].as_i64().unwrap_or(0)).sum();
+                let tout = u["output_tokens"].as_i64().unwrap_or(0);
+                let _ = self.store.lock().unwrap().add_chat_tokens(chat, tin, tout);
+                if v["is_error"].as_bool().unwrap_or(false) {
+                    let msg = v["result"].as_str().unwrap_or("Claude Code 오류").to_string();
+                    let _ = self.store.lock().unwrap().add_message(chat, "error", &msg, None);
+                    self.emit(chat, "error", json!({ "text": msg }));
+                }
+                self.emit(chat, "done", json!({ "tokens_in": tin, "tokens_out": tout }));
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- HTTP 핸들러 ----
+
+use crate::App;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::sse::{Event, KeepAlive, Sse},
+};
+use serde::Deserialize;
+use std::convert::Infallible;
+use tokio_stream::{Stream, StreamExt, wrappers::BroadcastStream};
+
+type Res<T> = Result<T, (StatusCode, String)>;
+fn ise(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// 대화 정보 + 지금 프로세스 상태 (running: 떠 있음, busy: 답하는 중)
+fn with_state(app: &App, c: lecnote_core::ChatInfo) -> Value {
+    let st = app.chats.running();
+    let p = st.iter().find(|(k, _)| *k == c.id);
+    let mut v = serde_json::to_value(c).unwrap_or_default();
+    v["running"] = json!(p.is_some());
+    v["busy"] = json!(p.is_some_and(|x| x.1));
+    v
+}
+
+#[derive(Deserialize)]
+pub struct ListQ {
+    subject: i64,
+}
+
+pub async fn list(State(app): State<App>, Query(q): Query<ListQ>) -> Res<Json<Vec<Value>>> {
+    let v = app.store.lock().unwrap().chats(Some(q.subject), None).map_err(ise)?;
+    Ok(Json(v.into_iter().map(|c| with_state(&app, c)).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct NewChat {
+    subject_id: i64,
+    lecture_id: Option<i64>,
+    #[serde(default)]
+    title: String,
+}
+
+pub async fn create(State(app): State<App>, Json(b): Json<NewChat>) -> Res<Json<Value>> {
+    let id = app.store.lock().unwrap().add_chat(b.subject_id, b.lecture_id, b.title.trim(), &uuid4()).map_err(ise)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+pub async fn get(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    let (c, m) = {
+        let s = app.store.lock().unwrap();
+        let c = s.chats(None, Some(id)).map_err(ise)?.pop().ok_or((StatusCode::NOT_FOUND, "대화 없음".into()))?;
+        (c, s.messages(id).map_err(ise)?)
+    };
+    Ok(Json(json!({ "chat": with_state(&app, c), "messages": m })))
+}
+
+#[derive(Deserialize)]
+pub struct Text {
+    text: String,
+}
+
+pub async fn send(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<Text>) -> Res<Json<Value>> {
+    if b.text.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "메시지가 비어 있습니다.".into()));
+    }
+    app.chats.send(id, b.text.trim()).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn stop(State(app): State<App>, Path(id): Path<i64>) -> Json<Value> {
+    app.chats.stop(id);
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+pub struct Title {
+    title: String,
+}
+
+pub async fn rename(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<Title>) -> Res<Json<Value>> {
+    app.store.lock().unwrap().set_chat_title(id, b.title.trim()).map_err(ise)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    app.chats.stop(id);
+    app.store.lock().unwrap().delete_chat(id).map_err(ise)?;
+    let _ = std::fs::remove_dir_all(home().join("chats").join(id.to_string()));
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// 이 대화의 실시간 이벤트. 이미 저장된 기록은 GET /chats/{id}로 먼저 받는다.
+pub async fn events(State(app): State<App>, Path(id): Path<i64>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let s = BroadcastStream::new(app.chats.tx.subscribe())
+        .filter_map(move |r| r.ok().filter(|e: &ChatEv| e.chat == id))
+        .map(|e| Ok(Event::default().json_data(e).expect("직렬화")));
+    Sse::new(s).keep_alive(KeepAlive::default())
+}

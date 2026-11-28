@@ -1,11 +1,13 @@
-// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 회차 표, 회차 → 처리 중 또는 노트 리더). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
+// 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차, 회차 → 처리 중 또는 노트 리더, 학습 대화). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { errText, getJson, type Lecture, type Subject as SubjectT } from '@/lib/api'
+import { errText, getJson, type Chat as ChatT, type Lecture, type Subject as SubjectT } from '@/lib/api'
+import { Chat } from '@/screens/Chat'
 import { Processing } from '@/screens/Processing'
 import { Reader } from '@/screens/Reader'
 import { Sidebar, SubjectNameForm, type Sel } from '@/screens/Sidebar'
 import { Subject } from '@/screens/Subject'
+import { NewChatDialog } from '@/screens/SubjectHome'
 
 /** 회차를 열면: 처리가 끝났으면 리더, 아니면 처리 중 화면 */
 type Job = { lecture: Lecture; job: number; read: boolean }
@@ -20,6 +22,9 @@ export default function App() {
     return v === 'none' ? 'none' : v ? Number(v) : null
   })
   const [job, setJob] = useState<Job | null>(null)
+  const [chat, setChat] = useState<number | null>(null)
+  const [allChats, setChats] = useState<ChatT[]>([])
+  const [newChat, setNewChat] = useState(false)
 
   const load = () =>
     Promise.all([getJson<SubjectT[]>('/subjects'), getJson<Lecture[]>('/lectures')]).then(
@@ -45,6 +50,7 @@ export default function App() {
   const select = (s: Sel) => {
     setSel(s)
     setJob(null)
+    setChat(null)
     localStorage.setItem(LAST, String(s))
   }
 
@@ -53,6 +59,15 @@ export default function App() {
   const cur: Sel | null =
     sel === 'none' ? (unassigned ? 'none' : (subjects?.[0]?.id ?? null)) : subjects?.some((s) => s.id === sel) ? sel : (subjects?.[0]?.id ?? (unassigned ? 'none' : null))
   const subject = typeof cur === 'number' ? (subjects?.find((s) => s.id === cur) ?? null) : null
+  const subjectId = subject?.id
+  // 과목을 바꾼 직후 이전 과목 대화가 잠깐 보이지 않게
+  const chats = allChats.filter((c) => c.subject_id === subjectId)
+  const loadChats = () => {
+    if (subjectId == null) return
+    getJson<ChatT[]>(`/chats?subject=${subjectId}`).then(setChats, (e) => setError(errText(e)))
+  }
+  useEffect(loadChats, [subjectId]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const created = (s: SubjectT) => {
     load()
     select(s.id)
@@ -72,7 +87,7 @@ export default function App() {
   return (
     <div className="flex h-dvh">
       {/* 리더는 읽기에 집중: 과목 목록을 접어 가운데 본문 폭을 확보한다 */}
-      {!job?.read && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
+      {!job?.read && chat == null && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (
@@ -84,7 +99,18 @@ export default function App() {
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-auto">
-          {job?.read ? (
+          {chat != null && subject ? (
+            <Chat
+              key={chat}
+              chat={chat}
+              subjectName={subject.name}
+              chats={chats}
+              onOpen={setChat}
+              onNew={() => setNewChat(true)}
+              onBack={() => setChat(null)}
+              onChanged={loadChats}
+            />
+          ) : job?.read ? (
             <Reader key={job.lecture.id} lecture={job.lecture.id} no={job.lecture.no} backLabel={subject?.name ?? '과목 없음'} onBack={() => setJob(null)} />
           ) : job ? (
             <Processing
@@ -111,11 +137,32 @@ export default function App() {
               subject={subject}
               lectures={lectures.filter((l) => (subject ? l.subject_id === subject.id : l.subject_id == null))}
               onOpen={(lecture, j) => setJob({ lecture, job: j, read: lecture.status === 'ready' })}
-              onChanged={load}
+              onChanged={() => {
+                load()
+                loadChats()
+              }}
+              chats={chats}
+              onOpenChat={setChat}
+              onNewChat={() => setNewChat(true)}
             />
           )}
         </div>
       </main>
+      {subject && (
+        <NewChatDialog
+          open={newChat}
+          subjectId={subject.id}
+          subjectName={subject.name}
+          lectures={lectures.filter((l) => l.subject_id === subject.id)}
+          onClose={() => setNewChat(false)}
+          onCreated={(id) => {
+            setNewChat(false)
+            loadChats()
+            setJob(null)
+            setChat(id)
+          }}
+        />
+      )}
     </div>
   )
 }

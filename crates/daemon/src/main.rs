@@ -1,6 +1,7 @@
 // lecnote daemon: 127.0.0.1 로컬 HTTP API(랜덤 토큰 인증), 작업 큐(GPU 작업 1개씩), SSE 진행률
 
 mod api;
+mod chat;
 mod pipeline;
 
 use axum::{
@@ -27,6 +28,7 @@ struct App {
     store: Arc<Mutex<Store>>,
     queue: mpsc::Sender<(i64, i64, JobSpec)>,
     bus: Bus,
+    chats: chat::Chats,
 }
 
 #[tokio::main]
@@ -68,7 +70,8 @@ async fn main() {
         });
     }
 
-    let app = App { token: Arc::new(token.clone()), store: Arc::new(Mutex::new(Store::open(&db).expect("DB 열기 실패"))), queue: qtx, bus };
+    let store = Arc::new(Mutex::new(Store::open(&db).expect("DB 열기 실패")));
+    let app = App { token: Arc::new(token.clone()), chats: chat::Chats::new(store.clone()), store, queue: qtx, bus };
     let router = Router::new()
         .route("/jobs", post(create_job))
         .route("/jobs/{id}", get(job_status))
@@ -84,6 +87,11 @@ async fn main() {
         .route("/lectures/{id}/slides/{no}/correction", post(api::save_correction))
         .route("/glossary/{subject}", get(api::get_glossary).post(api::add_glossary))
         .route("/classify", post(api::classify_files))
+        .route("/chats", get(chat::list).post(chat::create))
+        .route("/chats/{id}", get(chat::get).patch(chat::rename).delete(chat::delete))
+        .route("/chats/{id}/messages", post(chat::send))
+        .route("/chats/{id}/stop", post(chat::stop))
+        .route("/chats/{id}/events", get(chat::events))
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .layer(middleware::from_fn_with_state(app.clone(), auth))

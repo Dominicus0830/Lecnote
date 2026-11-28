@@ -130,3 +130,11 @@
     맞은 단어는 원문 발화·확률을 받고, 바뀐 단어는 직전 발화를 따름. 저장 형식 변경 없이 화면에서 계산.
   - 단축키는 e.code(KeyJ 등): 한글 자판이면 e.key가 'ㅓ'라서.
   - App.tsx를 prettier 기본값으로 포맷해서 따옴표·세미콜론이 프로젝트 스타일과 달라졌던 실수 → 원래 스타일로 되돌림. prettier 설정 파일이 없으니 쓰지 말 것.
+
+## M9 학습 대화 (2026-11-28, 진행 중)
+- 헤드리스 claude가 사용자 전역 설정의 SessionStart 훅(caveman, ponytail, superpowers)을 그대로 받음 → 앱 대화 말투·토큰 오염.
+  `--bare`는 훅을 끄지만 인증이 API 키만 됨(구독 OAuth 불가) → 제외. `--setting-sources local` + 대화별 빈 폴더(home/chats/<id>) 사용, 훅 0 확인.
+- 세션 id는 앱이 uuid v4로 만들어 `--session-id`로 넘김(init 파싱 불필요). Claude 답이 한 번이라도 오면 started=1 → 다음 실행은 `--resume`.
+- 프로세스 종료는 Proc 제거 = kill_on_drop. daemon이 강제 종료돼도 stdin 파이프가 닫혀 claude가 끝남(Job Object는 아직).
+- 최신 Chromium은 scrollIntoView가 Promise를 돌려줌 → `useEffect(() => el.scrollIntoView())`처럼 화살표로 반환하면 React가 정리 함수로 착각해 화면 전체가 죽음. 항상 중괄호.
+- 빠른 명령 버튼은 입력칸만 채움(바로 보내지 않음, 10.5). 암기카드 버튼은 ④ 카드 기능 때.

@@ -1,4 +1,4 @@
-// 과목 화면: 머리글(이름 바꾸기, 삭제, 회차 추가) + 회차 표 (회차/제목/형식/길이/상태/교정/날짜), 검색, 정렬
+// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬)
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -7,9 +7,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { del, errText, isTauri, patchJson, type Lecture, type Subject as SubjectT } from '@/lib/api'
+import { del, errText, isTauri, patchJson, type Chat, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
+import { SubjectHome } from './SubjectHome'
 
 type SortKey = 'no' | 'title' | 'duration' | 'date'
 
@@ -69,9 +70,16 @@ type Props = {
   onOpen: (l: Lecture, job: number) => void
   /** 과목 이름/삭제/회차 추가 뒤 목록 다시 읽기 */
   onChanged: () => void
+  chats: Chat[]
+  onOpenChat: (id: number) => void
+  onNewChat: () => void
 }
 
-export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
+type Tab = 'home' | 'sessions'
+
+export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat }: Props) {
+  // 과목 없는 묶음엔 홈(대화)이 없다
+  const [tab, setTab] = useState<Tab>(subject ? 'home' : 'sessions')
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<[SortKey, 1 | -1]>(['no', -1])
   const [adding, setAdding] = useState(false)
@@ -100,9 +108,11 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
   // "/" 검색, Ctrl+N 회차 추가 (P5)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === '/' && document.activeElement?.tagName !== 'INPUT') {
+      if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+        setTab('sessions')
         e.preventDefault()
-        search.current?.focus()
+        // 회차 탭으로 바꾼 뒤 그려진 검색칸에 포커스
+        setTimeout(() => search.current?.focus())
       } else if (e.ctrlKey && e.key.toLowerCase() === 'n' && subject) {
         e.preventDefault()
         setAdding(true)
@@ -172,7 +182,7 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
             </IconAction>
           </>
         )}
-        {subject && (
+        {subject && tab === 'sessions' && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button className="ml-auto" onClick={() => setAdding(true)}>
@@ -189,15 +199,43 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
       {error && <p className="text-xs text-destructive">{error}</p>}
       {!subject && <p className="text-muted-foreground">과목이 정해지지 않은 회차입니다.</p>}
 
-      {lectures.length > 0 && (
+      {subject && (
+        <div role="tablist" aria-label="과목 화면" className="flex gap-4 border-b">
+          {(['home', 'sessions'] as Tab[]).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={tab === t}
+              className={`-mb-px h-8 border-b-2 ${tab === t ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+              onClick={() => setTab(t)}
+            >
+              {t === 'home' ? '홈' : '회차'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {subject && tab === 'home' && (
+        <SubjectHome
+          lectures={lectures}
+          chats={chats}
+          onOpenLecture={(l) => l.last_job != null && onOpen(l, l.last_job)}
+          onAddLecture={() => setAdding(true)}
+          onAllLectures={() => setTab('sessions')}
+          onOpenChat={onOpenChat}
+          onNewChat={onNewChat}
+        />
+      )}
+
+      {tab === 'sessions' && lectures.length > 0 && (
         <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목 검색 (/)" className="w-64" />
       )}
-      {subject && lectures.length === 0 && (
+      {tab === 'sessions' && subject && lectures.length === 0 && (
         <p className="text-muted-foreground">회차가 없습니다. 강의 영상이나 녹음 파일을 끌어다 놓으세요.</p>
       )}
-      {lectures.length > 0 && rows.length === 0 && <p className="text-muted-foreground">검색 결과가 없습니다.</p>}
+      {tab === 'sessions' && lectures.length > 0 && rows.length === 0 && <p className="text-muted-foreground">검색 결과가 없습니다.</p>}
 
-      {rows.length > 0 && (
+      {tab === 'sessions' && rows.length > 0 && (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -276,6 +314,12 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
                     </>
                   ) : (
                     '이 과목에는 회차가 없습니다.'
+                  )}
+                  {chats.length > 0 && (
+                    <>
+                      {' '}
+                      학습 대화 <span className="font-mono">{chats.length}</span>개는 함께 지워집니다.
+                    </>
                   )}
                 </DialogDescription>
               </DialogHeader>

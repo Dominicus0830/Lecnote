@@ -96,3 +96,42 @@ export function watchJob(job: number, on: (e: JobEvent) => void): () => void {
   }
   return () => es.close()
 }
+
+export type Chat = {
+  id: number
+  subject_id: number
+  lecture_id: number | null
+  lecture_title: string | null
+  title: string
+  tokens_in: number
+  tokens_out: number
+  last_active_at: string
+  /** Claude Code 프로세스가 떠 있음 / 답하는 중 */
+  running: boolean
+  busy: boolean
+}
+export type ChatMessage = { id: number; role: 'user' | 'assistant' | 'tool' | 'error'; text: string; meta: { name: string; input: string; ok: boolean } | null; created_at: string }
+export type ChatEvent =
+  | { chat: number; kind: 'text'; data: { text: string } }
+  | { chat: number; kind: 'tool'; data: { id: string; name: string; input: string } }
+  | { chat: number; kind: 'tool_done'; data: { id: string; ok: boolean } }
+  | { chat: number; kind: 'message'; data: { id: number; text: string } }
+  | { chat: number; kind: 'done'; data: { tokens_in: number; tokens_out: number } }
+  | { chat: number; kind: 'error'; data: { text: string } }
+  | { chat: number; kind: 'stopped'; data?: undefined }
+
+/** 대화 실시간 이벤트 구독. 돌려준 함수로 끊는다 */
+export function watchChat(chat: number, on: (e: ChatEvent) => void): () => void {
+  if (isTauri) {
+    let live = true
+    const ch = new Channel<ChatEvent>()
+    ch.onmessage = (e) => live && on(e)
+    invoke('watch_chat', { chat, onEvent: ch }).catch((err) => live && on({ chat, kind: 'error', data: { text: errText(err) } }))
+    return () => {
+      live = false
+    }
+  }
+  const es = new EventSource(`/api/chats/${chat}/events`)
+  es.onmessage = (m) => on(JSON.parse(m.data) as ChatEvent)
+  return () => es.close()
+}

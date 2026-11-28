@@ -80,6 +80,16 @@ CREATE TABLE IF NOT EXISTS corrections (
   lecture_id INTEGER NOT NULL REFERENCES lectures(id), slide_idx INTEGER NOT NULL, version INTEGER NOT NULL,
   author TEXT NOT NULL, text TEXT NOT NULL, edits_json TEXT NOT NULL, summary TEXT, title TEXT, notes TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (lecture_id, slide_idx, version));
+-- 학습 대화: 과목 범위(lecture_id NULL) 또는 회차 범위. claude_sid로 Claude Code 세션을 이어 간다 (PROMPT 10.2)
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, title TEXT NOT NULL DEFAULT '', claude_sid TEXT NOT NULL,
+  started INTEGER NOT NULL DEFAULT 0, tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')), last_active_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
+-- role: user | assistant | tool | error. tool은 meta에 {name, input, ok}
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL,
+  text TEXT NOT NULL, meta TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 ";
 
 pub struct Store {
@@ -134,6 +144,31 @@ pub struct LectureInfo {
     pub subject_id: Option<i64>,
     /// 과목 안 회차 번호 (1부터)
     pub no: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChatInfo {
+    pub id: i64,
+    pub subject_id: i64,
+    pub lecture_id: Option<i64>,
+    /// 회차 범위면 회차 제목
+    pub lecture_title: Option<String>,
+    pub title: String,
+    pub claude_sid: String,
+    /// Claude Code 세션이 이미 만들어졌는지 (다음 실행은 --resume)
+    pub started: bool,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub last_active_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Message {
+    pub id: i64,
+    pub role: String,
+    pub text: String,
+    pub meta: Option<serde_json::Value>,
+    pub created_at: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -228,6 +263,77 @@ impl Store {
              FROM subjects s ORDER BY s.id",
         )?;
         st.query_map([], |r| Ok(SubjectInfo { id: r.get(0)?, name: r.get(1)?, lectures: r.get(2)?, created_at: r.get(3)? }))?
+            .collect()
+    }
+
+    pub fn add_chat(&self, subject: i64, lecture: Option<i64>, title: &str, claude_sid: &str) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO chats (subject_id, lecture_id, title, claude_sid) VALUES (?1, ?2, ?3, ?4)",
+            params![subject, lecture, title, claude_sid],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 과목의 대화들 (최근 대화 먼저). `id`를 주면 그 대화 하나
+    pub fn chats(&self, subject: Option<i64>, id: Option<i64>) -> rusqlite::Result<Vec<ChatInfo>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.id, c.subject_id, c.lecture_id, l.title, c.title, c.claude_sid, c.started, c.tokens_in, c.tokens_out, c.last_active_at
+             FROM chats c LEFT JOIN lectures l ON l.id = c.lecture_id
+             WHERE (?1 IS NULL OR c.subject_id = ?1) AND (?2 IS NULL OR c.id = ?2)
+             ORDER BY c.last_active_at DESC, c.id DESC",
+        )?;
+        st.query_map(params![subject, id], |r| {
+            Ok(ChatInfo {
+                id: r.get(0)?,
+                subject_id: r.get(1)?,
+                lecture_id: r.get(2)?,
+                lecture_title: r.get(3)?,
+                title: r.get(4)?,
+                claude_sid: r.get(5)?,
+                started: r.get(6)?,
+                tokens_in: r.get(7)?,
+                tokens_out: r.get(8)?,
+                last_active_at: r.get(9)?,
+            })
+        })?
+        .collect()
+    }
+
+    pub fn set_chat_title(&self, id: i64, title: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE chats SET title = ?1 WHERE id = ?2", params![title, id]).map(|_| ())
+    }
+
+    pub fn delete_chat(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM chats WHERE id = ?1", [id]).map(|_| ())
+    }
+
+    /// 메시지 저장 + 대화 최근 시각 갱신. 첫 Claude 응답이 오면 started = 1
+    pub fn add_message(&self, chat: i64, role: &str, text: &str, meta: Option<&serde_json::Value>) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO messages (chat_id, role, text, meta) VALUES (?1, ?2, ?3, ?4)",
+            params![chat, role, text, meta.map(|m| m.to_string())],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "UPDATE chats SET last_active_at = datetime('now', 'localtime'), started = started OR ?2 != 'user' WHERE id = ?1",
+            params![chat, role],
+        )?;
+        Ok(id)
+    }
+
+    pub fn add_chat_tokens(&self, chat: i64, input: i64, output: i64) -> rusqlite::Result<()> {
+        self.conn
+            .execute("UPDATE chats SET tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3 WHERE id = ?1", params![chat, input, output])
+            .map(|_| ())
+    }
+
+    pub fn messages(&self, chat: i64) -> rusqlite::Result<Vec<Message>> {
+        self.conn
+            .prepare("SELECT id, role, text, meta, created_at FROM messages WHERE chat_id = ?1 ORDER BY id")?
+            .query_map([chat], |r| {
+                let meta: Option<String> = r.get(3)?;
+                Ok(Message { id: r.get(0)?, role: r.get(1)?, text: r.get(2)?, meta: meta.and_then(|m| serde_json::from_str(&m).ok()), created_at: r.get(4)? })
+            })?
             .collect()
     }
 
@@ -569,6 +675,28 @@ mod tests {
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", p.display()));
         }
+    }
+
+    #[test]
+    fn chats_store_messages_and_cascade() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let lec = s.upsert_lecture("5주차", "a", "h", "video").unwrap();
+        let c = s.add_chat(subj, Some(lec), "", "sid-1").unwrap();
+        assert!(!s.chats(Some(subj), None).unwrap()[0].started);
+        s.add_message(c, "user", "요약해줘", None).unwrap();
+        assert!(!s.chats(None, Some(c)).unwrap()[0].started, "사용자 메시지만으론 세션 시작 아님");
+        s.add_message(c, "tool", "", Some(&serde_json::json!({"name": "get_outline", "ok": true}))).unwrap();
+        s.add_message(c, "assistant", "7장입니다", None).unwrap();
+        s.add_chat_tokens(c, 10, 5).unwrap();
+        let info = &s.chats(Some(subj), None).unwrap()[0];
+        assert!(info.started);
+        assert_eq!((info.tokens_in, info.tokens_out, info.lecture_title.as_deref()), (10, 5, Some("5주차")));
+        let m = s.messages(c).unwrap();
+        assert_eq!(m.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "tool", "assistant"]);
+        assert_eq!(m[1].meta.as_ref().unwrap()["name"], "get_outline");
+        s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
+        assert!(s.chats(None, None).unwrap().is_empty(), "과목을 지우면 대화도 지워진다");
     }
 
     #[test]
