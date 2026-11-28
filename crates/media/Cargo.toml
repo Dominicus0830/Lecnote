@@ -3,4 +3,8 @@ name = "lecnote-media"
 edition.workspace = true
 version.workspace = true
 
-# 의존성 없음: ffmpeg는 외부 프로세스 + pipe, dHash와 변화점 검출은 std만으로 충분하다.
+# ffmpeg는 외부 프로세스 + pipe, dHash와 변화점 검출은 std만으로 충분하다.
+
+[dependencies]
+# 프레임 ↔ PDF 쪽 매칭: 후보 수천 개 x 확대/스크롤 탐색을 코어 전체로 나눈다.
+rayon = "1"

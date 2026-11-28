@@ -129,6 +129,57 @@ pub fn similarity(a: &[u8; TS * TS], b: &[u8; TS * TS]) -> f32 {
     best
 }
 
+/// 흑백 이미지(w x h)를 64x64 썸네일로 평균 축소.
+pub fn to_thumb(gray: &[u8], w: usize, h: usize) -> Thumb {
+    let mut t: Thumb = Box::new([0u8; TS * TS]);
+    for y in 0..TS {
+        for x in 0..TS {
+            let (y0, y1) = (y * h / TS, ((y + 1) * h / TS).max(y * h / TS + 1));
+            let (x0, x1) = (x * w / TS, ((x + 1) * w / TS).max(x * w / TS + 1));
+            let (mut s, mut n) = (0u32, 0u32);
+            for yy in y0..y1.min(h) {
+                for xx in x0..x1.min(w) {
+                    s += gray[yy * w + xx] as u32;
+                    n += 1;
+                }
+            }
+            t[y * TS + x] = if n > 0 { (s / n) as u8 } else { 255 };
+        }
+    }
+    t
+}
+
+/// PDF 쪽을 뷰어가 "가로 폭 맞춤"으로 보여 주는 화면들로 자른다. `view_aspect` = 화면 가로/세로.
+/// 쪽이 화면보다 짧으면(가로형 슬라이드) 위에 붙이고 아래는 흰 여백 → 창 1개.
+/// 길면(세로형 교재) 화면 높이의 절반씩 내려가며 창 여러 개, 마지막 창은 쪽 아래 끝에 맞춘다.
+pub fn page_views(gray: &[u8], w: usize, h: usize, view_aspect: f32) -> Vec<Thumb> {
+    let vh = (w as f32 / view_aspect).round() as usize;
+    if h <= vh {
+        let mut canvas = vec![255u8; w * vh];
+        canvas[..w * h].copy_from_slice(&gray[..w * h]);
+        return vec![to_thumb(&canvas, w, vh)];
+    }
+    let mut tops: Vec<usize> = (0..h - vh).step_by((vh / 2).max(1)).collect();
+    tops.push(h - vh);
+    tops.into_iter().map(|y| to_thumb(&gray[y * w..(y + vh) * w], w, vh)).collect()
+}
+
+/// 후보 썸네일 중 가장 비슷한 것 (인덱스, 상관계수). 후보 전체를 병렬로 본다.
+pub fn best_match(frame: &[u8; TS * TS], cands: &[Thumb]) -> Option<(usize, f32)> {
+    use rayon::prelude::*;
+    cands
+        .par_iter()
+        .enumerate()
+        .map(|(i, c)| (i, similarity(c, frame)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// 시각 `t`(초)가 몇 번째 슬라이드 구간에 속하는지. `cuts`는 detect_slides 결과(오름차순, 첫 값 0).
+/// 슬라이드 i 구간 = [cuts[i], cuts[i+1]) (PROMPT 3.2 align)
+pub fn slide_of(cuts: &[usize], t: f64) -> usize {
+    cuts.partition_point(|&c| c as f64 <= t).saturating_sub(1)
+}
+
 /// 가로로 이웃한 픽셀 밝기 비교 비트열. 밝기/대비가 조금 바뀌어도 거의 그대로다.
 pub fn dhash(px: &[u8; HW * HH]) -> Hash {
     let mut h = [0u64; 4];
@@ -285,6 +336,31 @@ mod tests {
         let (same, diff) = (similarity(&a, &scrolled(&a, 8)), similarity(&a, &slide(2)));
         assert!(same > 0.9, "같은 슬라이드 12% 스크롤: {same}");
         assert!(diff < 0.6, "다른 슬라이드: {diff}");
+    }
+
+    #[test]
+    fn slide_of_boundaries() {
+        let cuts = [0, 10, 25];
+        assert_eq!([0.0, 9.99, 10.0, 24.0, 25.0, 999.0].map(|t| slide_of(&cuts, t)), [0, 0, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn page_views_landscape_one_portrait_many() {
+        // 16:9 슬라이드는 화면(1.47)보다 납작해서 창 1개. 4:3(1.33)은 화면보다 길어서 위/아래 2개가 된다.
+        let land = vec![0u8; 400 * 225];
+        assert_eq!(page_views(&land, 400, 225, 1.47).len(), 1);
+        assert_eq!(page_views(&vec![0u8; 400 * 300], 400, 300, 1.47).len(), 2);
+        // 세로형 400x1000, 화면 높이 272 → 0,136,…,680 + 끝(728)
+        let port = vec![0u8; 400 * 1000];
+        let v = page_views(&port, 400, 1000, 1.47);
+        assert!(v.len() >= 6, "{}", v.len());
+    }
+
+    #[test]
+    fn best_match_finds_scrolled_page() {
+        let pages: Vec<Thumb> = (1..=5).map(|s| Box::new(slide(s))).collect();
+        let frame = scrolled(&slide(3), 6);
+        assert_eq!(best_match(&frame, &pages).unwrap().0, 2);
     }
 
     #[test]

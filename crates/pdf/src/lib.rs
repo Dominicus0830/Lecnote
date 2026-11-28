@@ -1,0 +1,57 @@
+// pdfium으로 PDF 쪽을 흑백 이미지와 텍스트로 뽑는다 (슬라이드 매칭, 첨부 검색용)
+
+use pdfium_render::prelude::*;
+use std::path::Path;
+use std::sync::OnceLock;
+
+/// pdfium 바인딩은 프로세스당 한 번만 만들 수 있어서 전역으로 둔다.
+static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
+
+/// `dll_dir`의 pdfium.dll을 로드. 두 번째 호출부터는 아무것도 안 한다.
+pub fn init(dll_dir: &Path) -> Result<(), PdfiumError> {
+    if PDFIUM.get().is_none() {
+        let b = Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(dll_dir))?;
+        let _ = PDFIUM.set(Pdfium::new(b));
+    }
+    Ok(())
+}
+
+pub struct Page {
+    pub text: String,
+    pub w: usize,
+    pub h: usize,
+    /// 밝기 0~255, 행 우선 w*h
+    pub gray: Vec<u8>,
+}
+
+/// 모든 쪽을 가로 `width`px 흑백으로 렌더링하고 텍스트도 같이 뽑는다.
+pub fn load(path: &Path, width: i32) -> Result<Vec<Page>, PdfiumError> {
+    let pdfium = PDFIUM.get().expect("lecnote_pdf::init을 먼저 호출");
+    let doc = pdfium.load_pdf_from_file(path, None)?;
+    let cfg = PdfRenderConfig::new().set_target_width(width);
+    let mut out = Vec::new();
+    for page in doc.pages().iter() {
+        let text = page.text()?.all();
+        let bmp = page.render_with_config(&cfg)?;
+        let (w, h) = (bmp.width() as usize, bmp.height() as usize);
+        out.push(Page { text, w, h, gray: luma(&bmp.as_rgba_bytes()) });
+    }
+    Ok(out)
+}
+
+/// RGBA → 밝기 (BT.601 정수 근사)
+fn luma(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4)
+        .map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luma_weights() {
+        assert_eq!(luma(&[255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255]), vec![255, 0, 76]);
+    }
+}

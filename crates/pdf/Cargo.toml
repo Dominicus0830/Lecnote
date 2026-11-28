@@ -1,0 +1,12 @@
+[package]
+name = "lecnote-pdf"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+# PDF 쪽 렌더링과 텍스트 추출. pdfium.dll(bblanchon/pdfium-binaries 8125)을 런타임에 동적 로드한다.
+# image 기능은 끈다: RGBA 바이트만 받아 직접 밝기로 바꾸면 된다.
+pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+
+[dev-dependencies]
+lecnote-media = { path = "../media" }
