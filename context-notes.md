@@ -10,4 +10,15 @@
 - M1 bench는 PCM을 ffmpeg pipe로 한 번에 받음 (wav 저장 없음). 스트리밍 처리는 M2에서.
 - Windows 빌드 함정: whisper.cpp Vulkan의 `vulkan-shaders-gen` ExternalProject가 MSBuild tlog 경로로 MAX_PATH(260) 초과.
   → `.cargo/config.toml`에 `CMAKE_GENERATOR=Ninja` + `target-dir=E:/ct/lecnote`. 생성기 바꿀 땐 `target/release/build/whisper-rs-sys` 폴더 통째로 삭제 (CMakeCache에 VS instance 남음).
+- 경량 STT 후보 조사 (하위 에이전트, 출처 검증은 미완):
+  - 1순위 Qwen3-ASR-1.7B Q8_0. FLEURS-ko CER 4.60 vs large-v3 4.89 (Handy, 3rd-party), 약 2배 빠름.
+    단, 타임스탬프는 ForcedAligner가 따로 필요하고 런타임은 CrispASR/transcribe.cpp. Windows Vulkan 안정성은 미확인.
+  - 2순위 large-v3-turbo q8_0. 코드 변경 없음, 1.5배 빠름, FLEURS 5.24.
+  - 3순위 large-v3 q5_0/q8_0.
+  - 결정: 자체 10분 강의 샘플로 large-v3 f16 대비 CER, 용어 정확도, 속도를 실측한 뒤 고른다. 벤치 수치끼리는 출처가 다르면 비교 불가 (정규화 차이).
+- Qwen 전환 설계 확정 (docs/stt-qwen-design.md v2, 반대 검토 2라운드).
+  - 순서: M1 large-v3 기준선을 먼저 재고, 그다음 Q0 스파이크를 한다.
+  - 창 120s: 30s는 맥락이 끊기고, 300s는 aligner 비례 분배와 512토큰 잘림에 걸린다.
+  - 단어 p는 토큰 배열을 저장해서 계산한다. 기본은 min이고, M14에서 min과 mean 중 고른다.
+  - qwen hotwords는 프롬프트 주입이다. 동률이면 바꾸지 않는다.
 - `target-cpu=native`는 `.cargo/config.toml` rustflags로 (Cargo profile에 해당 키 없음).
