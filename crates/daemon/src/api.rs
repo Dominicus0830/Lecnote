@@ -165,6 +165,66 @@ pub async fn save_correction(State(app): State<App>, Path((id, no)): Path<(i64, 
     Ok(Json(json!({ "version": version, "applied": r.applied, "failed": r.failed, "numeric_changes": r.numeric_changes })))
 }
 
+#[derive(Deserialize)]
+pub struct Paths {
+    paths: Vec<std::path::PathBuf>,
+}
+
+/// 파일 역할 추정 (PROMPT 11.4). PDF는 쪽 수와 첫 쪽 방향을 본다. 틀리면 UI에서 사용자가 고친다.
+pub fn classify(path: &std::path::Path, pdf: Option<(usize, f32, f32)>) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    let has = |ws: &[&str]| ws.iter().any(|w| name.contains(w));
+    match ext.as_str() {
+        "mp4" | "mkv" | "webm" | "mov" => return "video",
+        "mp3" | "m4a" | "wav" | "aac" | "ogg" | "flac" => return "audio",
+        "png" | "jpg" | "jpeg" | "heic" | "webp" => return "notes",
+        "c" | "cpp" | "h" | "hpp" | "py" | "rs" | "java" | "js" | "ts" | "md" | "txt" => return "code",
+        _ => {}
+    }
+    if has(&["기출", "중간", "기말", "exam"]) {
+        return "exam";
+    }
+    if has(&["과제", "hw", "assignment"]) {
+        return "assignment";
+    }
+    match (ext.as_str(), pdf) {
+        ("pptx" | "ppt", _) => "slides",
+        ("pdf", Some((_, w, h))) if w > h => "slides",
+        ("pdf", Some((n, _, _))) if n >= 50 => "textbook",
+        _ => "other",
+    }
+}
+
+/// 드롭된 파일들의 역할 추정 + 크기. 영상/음성이 아니면 처리 전에 사용자가 확인한다.
+pub async fn classify_files(Json(p): Json<Paths>) -> Res<Json<Value>> {
+    let out = tokio::task::spawn_blocking(move || {
+        p.paths
+            .iter()
+            .map(|path| {
+                let meta = std::fs::metadata(path).ok().filter(|m| m.is_file());
+                let size = meta.as_ref().map_or(0, |m| m.len());
+                let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+                let info = if is_pdf && crate::pipeline::ensure_pdfium().is_ok() { lecnote_pdf::info(path).ok() } else { None };
+                json!({ "path": path, "role": classify(path, info), "size": size, "pages": info.map(|i| i.0), "exists": meta.is_some() })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(ise)?;
+    Ok(Json(json!(out)))
+}
+
+/// 과목 목록 = 강의에 붙은 과목 ∪ 용어집 파일 이름
+pub async fn subjects(State(app): State<App>) -> Res<Json<Vec<String>>> {
+    let mut s: std::collections::BTreeSet<String> =
+        app.store.lock().unwrap().list_lectures().map_err(ise)?.into_iter().filter_map(|l| l.subject).collect();
+    if let Ok(rd) = std::fs::read_dir(home().join("glossary")) {
+        s.extend(rd.flatten().filter_map(|e| e.path().file_stem().map(|x| x.to_string_lossy().into_owned())));
+    }
+    Ok(Json(s.into_iter().collect()))
+}
+
 /// 과목 이름이 파일 경로가 되므로 경로 문자를 막는다.
 fn glossary_path(subject: &str) -> Res<std::path::PathBuf> {
     if subject.is_empty() || subject.contains(['/', '\\', ':']) || subject.contains("..") {
@@ -209,6 +269,19 @@ fn new_terms<'a>(cur: &'a str, terms: &'a [String]) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_rules() {
+        use std::path::Path;
+        assert_eq!(classify(Path::new("a/Lecture_05.MP4"), None), "video");
+        assert_eq!(classify(Path::new("rec.m4a"), None), "audio");
+        assert_eq!(classify(Path::new("LectureNote_05.pdf"), Some((24, 720.0, 540.0))), "slides");
+        assert_eq!(classify(Path::new("cpp-book.pdf"), Some((766, 612.0, 792.0))), "textbook");
+        assert_eq!(classify(Path::new("2025 기출.pdf"), Some((8, 612.0, 792.0))), "exam");
+        assert_eq!(classify(Path::new("과제2.hwpx"), None), "assignment");
+        assert_eq!(classify(Path::new("memo.pdf"), Some((3, 612.0, 792.0))), "other");
+        assert_eq!(classify(Path::new("판서.jpg"), None), "notes");
+    }
 
     #[test]
     fn new_terms_dedupes_file_and_request() {

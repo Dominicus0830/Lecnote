@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/stt", "crates/stt-spike", "crates/media", "crates/pdf", "crates/core", "crates/daemon", "crates/mcp"]
+members = ["crates/stt", "crates/stt-spike", "crates/media", "crates/pdf", "crates/core", "crates/daemon", "crates/mcp", "crates/client", "app/src-tauri"]
 # stt-spike는 crispasr C++ 빌드(vcvars 필요, 수 분)라 기본 빌드에서 뺀다. 필요할 때 -p로.
-default-members = ["crates/stt", "crates/media", "crates/pdf", "crates/core", "crates/daemon", "crates/mcp"]
+default-members = ["crates/stt", "crates/media", "crates/pdf", "crates/core", "crates/daemon", "crates/mcp", "crates/client", "app/src-tauri"]
 
 [workspace.package]
 edition = "2024"

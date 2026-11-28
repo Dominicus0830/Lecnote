@@ -73,6 +73,14 @@
   - daemon 자동 실행: 같은 폴더 exe, DETACHED_PROCESS, stdin/out/err null (stdout은 MCP 프로토콜).
   - Claude 교정 실측: 7장, 21턴, 79s, 출력 10.3k 토큰, CER 8.33→5.79%. 반복 환각은 Claude가 지우지 않고 [?]로 표시 → 13.2 로컬 반복 감지가 필요.
   - 테스트 함정: BOM 없는 UTF-8 .ps1을 PowerShell 5.1이 CP949로 읽어 한글 리터럴이 깨짐. 스크립트에 한글이 있으면 인라인 명령이나 BOM.
+- M7 (2026-11-28):
+  - 버전: tauri 3.0은 알파라 2.12 사용. TS 7.0.2(create-vite 기본), shadcn 4.23(radix, nova 프리셋 후 토큰 덮어씀, cn 패키지 사용).
+  - 웹뷰 → Tauri 명령 → daemon. EventSource는 헤더를 못 붙여서 SSE는 Rust가 받아 이벤트로 중계. 청크가 UTF-8을 자를 수 있어 바이트로 줄 분리.
+  - 브라우저 미리보기(개발): Vite 플러그인이 요청마다 daemon.json을 읽어 프록시 (Vite 8 proxy에 router 없음).
+  - shadcn 기본값 중 AI티 제거: transition-all, focus ring 3px 반투명, active translate-y, 오버레이 blur, ring으로 흉내 낸 테두리, footer 띠.
+    포커스는 전역 :focus-visible !important (중요 선언은 레이어 순서 역전 → utilities의 outline-none을 이김).
+  - DB 마이그레이션: CREATE TABLE IF NOT EXISTS는 열을 안 늘림 → pragma_table_info로 없는 열만 ALTER.
+  - 함정: PowerShell 5.1 -replace 대체 문자열의 `$_`는 "입력 전체" → 파일이 통째로 중복됨. 복구함. 문자열 치환은 .Replace()나 [regex]::Replace.
 - 사용자 결정 (2026-11-28):
   - Claude Desktop 연결은 하지 않는다. Claude는 앱 채팅의 `claude -p`로만 쓴다. 설정 화면의 Desktop 스니펫(4.3)은 뺀다.
   - 디자인 참고 링크와 refs/ai-ti 스크린샷은 참고용일 뿐. lecnote 작업(읽기, 교정 확인, 슬라이드/영상/원문 오가기)에 맞춘 고유 디자인이 목표.

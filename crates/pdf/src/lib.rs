@@ -39,6 +39,15 @@ pub fn load(path: &Path, width: i32) -> Result<Vec<Page>, PdfiumError> {
     Ok(out)
 }
 
+/// 쪽 수와 첫 쪽 크기(pt). 렌더링 없이 열기만 → 수백 쪽 교재도 빠르다 (첨부 자동 분류용).
+pub fn info(path: &Path) -> Result<(usize, f32, f32), PdfiumError> {
+    let pdfium = PDFIUM.get().expect("lecnote_pdf::init을 먼저 호출");
+    let doc = pdfium.load_pdf_from_file(path, None)?;
+    let n = doc.pages().len() as usize;
+    let first = doc.pages().get(0)?;
+    Ok((n, first.width().value, first.height().value))
+}
+
 /// RGBA → 밝기 (BT.601 정수 근사)
 fn luma(rgba: &[u8]) -> Vec<u8> {
     rgba.chunks_exact(4)

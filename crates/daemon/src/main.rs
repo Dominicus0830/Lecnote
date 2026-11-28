@@ -76,6 +76,7 @@ async fn main() {
         .route("/jobs", post(create_job))
         .route("/jobs/{id}", get(job_status))
         .route("/jobs/{id}/events", get(job_events))
+        .route("/jobs/{id}/retry", post(retry_job))
         .route("/lectures", get(api::lectures))
         .route("/lectures/{id}", get(lecture_summary))
         .route("/lectures/{id}/outline", get(api::outline))
@@ -83,6 +84,8 @@ async fn main() {
         .route("/lectures/{id}/slides/{no}/image", get(api::slide_image))
         .route("/lectures/{id}/slides/{no}/correction", post(api::save_correction))
         .route("/glossary/{subject}", get(api::get_glossary).post(api::add_glossary))
+        .route("/classify", post(api::classify_files))
+        .route("/subjects", get(api::subjects))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 
@@ -110,11 +113,11 @@ async fn create_job(State(app): State<App>, Json(spec): Json<JobSpec>) -> Result
         return Err((StatusCode::BAD_REQUEST, format!("미디어 파일 없음: {}", spec.media.display())));
     }
     // 해시(수백 MB 읽기)는 async 스레드를 막지 않게 blocking 풀에서
-    let media = spec.media.clone();
-    let hash = tokio::task::spawn_blocking(move || file_hash(&media))
+    let (media, range) = (spec.media.clone(), spec.range);
+    let (hash, duration) = tokio::task::spawn_blocking(move || (file_hash(&media), range.map(|r| r.1).or_else(|| probe_duration(&media))))
         .await
-        .unwrap()
-        .map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+        .unwrap();
+    let hash = hash.map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
     let title = spec.title.clone().unwrap_or_else(|| spec.media.file_stem().unwrap_or_default().to_string_lossy().into_owned());
     let kind = if pipeline::is_video(&spec.media) { "video" } else { "audio" };
     let (lecture, job) = {
@@ -124,20 +127,59 @@ async fn create_job(State(app): State<App>, Json(spec): Json<JobSpec>) -> Result
         if spec.subject.is_some() {
             s.set_subject(lecture, spec.subject.as_deref()).map_err(ise)?;
         }
-        (lecture, s.add_job(lecture).map_err(ise)?)
+        if let Some(d) = duration {
+            s.set_duration(lecture, d).map_err(ise)?;
+        }
+        let spec_json = serde_json::to_string(&spec).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+        (lecture, s.add_job(lecture, &spec_json).map_err(ise)?)
     };
     app.bus.emit(job, "job", "queued", 0.0, "");
     app.queue.send((job, lecture, spec)).map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "작업 스레드 종료됨".into()))?;
-    Ok(Json(json!({ "job": job, "lecture": lecture })))
+    // 같은 파일을 다시 넣으면 기존 강의에 붙으므로 실제 제목을 돌려준다
+    let title: String = app.store.lock().unwrap().conn.query_row("SELECT title FROM lectures WHERE id = ?1", [lecture], |r| r.get(0)).unwrap_or(title);
+    Ok(Json(json!({ "job": job, "lecture": lecture, "title": title })))
+}
+
+/// 실패한 작업을 같은 요청으로 다시 큐에 넣는다. 끝난 단계는 캐시로 바로 넘어간다.
+async fn retry_job(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, (StatusCode, String)> {
+    let saved = app.store.lock().unwrap().job_spec(id).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    let (_, spec) = saved.ok_or((StatusCode::NOT_FOUND, "이 작업은 요청 기록이 없어 다시 시도할 수 없습니다. 강의를 다시 추가하세요.".to_string()))?;
+    let spec: JobSpec = serde_json::from_str(&spec).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    create_job(State(app), Json(spec)).await
+}
+
+/// 미디어 길이(초). ffprobe 컨테이너 메타데이터만 읽어서 1시간 영상도 수십 ms.
+fn probe_duration(p: &std::path::Path) -> Option<f64> {
+    let out = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
+        .arg(p)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// 메모리(이번 daemon 실행)의 마지막 이벤트, 없으면 DB의 작업 상태.
+/// DB에 running/queued로 남아 있는데 메모리에 없으면 daemon이 처리 도중 꺼진 것 → 중단으로 알린다.
+fn current(app: &App, id: i64) -> Option<Ev> {
+    if let Some(e) = app.bus.last.lock().unwrap().get(&id).cloned() {
+        return Some(e);
+    }
+    let (status, error) = app.store.lock().unwrap().job_row(id).ok()??;
+    let (state, msg) = match status.as_str() {
+        "done" => ("done", String::new()),
+        "error" => ("error", error.unwrap_or_default()),
+        _ => ("error", "daemon이 처리 도중 종료되어 중단되었습니다.".to_string()),
+    };
+    Some(Ev { job: id, stage: "job", state, pct: 0.0, msg })
 }
 
 async fn job_status(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Ev>, StatusCode> {
-    app.bus.last.lock().unwrap().get(&id).cloned().map(Json).ok_or(StatusCode::NOT_FOUND)
+    current(&app, id).map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 /// 현재 상태 1건을 먼저 보내고, 이후 이 job의 이벤트만 흘려보낸다.
 async fn job_events(State(app): State<App>, Path(id): Path<i64>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let first = app.bus.last.lock().unwrap().get(&id).cloned();
+    let first = current(&app, id);
     let live = BroadcastStream::new(app.bus.tx.subscribe()).filter_map(move |r| r.ok().filter(|e: &Ev| e.job == id));
     let s = tokio_stream::iter(first).chain(live).map(|e| Ok(Event::default().json_data(e).expect("직렬화")));
     Sse::new(s).keep_alive(KeepAlive::default())

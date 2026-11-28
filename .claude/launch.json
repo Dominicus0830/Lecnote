@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set LECNOTE_HOME=E:\\Project\\RustroverProjects\\lecnote\\bench\\home-m6&& pnpm --dir app dev"],
+      "port": 1420
+    }
+  ]
+}

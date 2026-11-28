@@ -36,7 +36,7 @@ fn main() {
     eprintln!("[beam] {beam} [glossary] {}", prompt.as_deref().map_or("없음".into(), |p| format!("{}자", p.chars().count())));
     let t = Instant::now();
     let segs = stt
-        .transcribe(&pcm, "ko", beam, prompt.as_deref(), |p| eprint!("\r[stt] {p:3}%"))
+        .transcribe(&pcm, "ko", beam, prompt.as_deref(), |p| eprint!("\r[stt] {p:3}%"), |_, _| {})
         .expect("인식 실패");
     let secs = t.elapsed().as_secs_f64();
     eprintln!();

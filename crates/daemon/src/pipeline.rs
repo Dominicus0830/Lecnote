@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::broadcast;
 
-/// POST /jobs 본문. 생략한 값은 기본값.
-#[derive(Deserialize, Clone, Debug)]
+/// POST /jobs 본문. 생략한 값은 기본값. 다시 시도용으로 jobs.spec에 JSON으로 저장된다.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct JobSpec {
     pub media: PathBuf,
@@ -97,7 +97,12 @@ impl Bus {
 pub struct Worker {
     pub bus: Bus,
     stt: Option<(PathBuf, Stt)>,
-    pdfium_ready: bool,
+}
+
+/// pdfium.dll 로드 (프로세스당 1번, 두 번째부터는 아무것도 안 함). 작업 스레드와 파일 분류 API가 같이 쓴다.
+pub fn ensure_pdfium() -> Result<(), String> {
+    let d = std::env::var_os("LECNOTE_PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| home().join("pdfium"));
+    lecnote_pdf::init(&d).map_err(|x| format!("pdfium 로드 실패 ({}): {x}", d.display()))
 }
 
 const VIDEO: [&str; 4] = ["mp4", "mkv", "webm", "mov"];
@@ -114,7 +119,7 @@ fn file_tag(p: &Path) -> String {
 
 impl Worker {
     pub fn new(bus: Bus) -> Self {
-        Self { bus, stt: None, pdfium_ready: false }
+        Self { bus, stt: None }
     }
 
     pub fn run(&mut self, store: &mut Store, job: i64, lecture: i64, spec: &JobSpec) -> Result<(), String> {
@@ -137,6 +142,9 @@ impl Worker {
         // 모델 로드는 scope 밖에서 (&mut self 필요). 캐시에 있으면 로드 자체를 건너뛴다.
         let stt_cached: Option<Vec<Segment>> = cache.get("stt", &stt_key);
         if stt_cached.is_none() && self.stt.as_ref().map(|(p, _)| p) != Some(&spec.model) {
+            if !spec.model.is_file() {
+                return Err(format!("음성 인식 모델이 없습니다. {} 에 ggml-large-v3.bin을 두세요.", spec.model.display()));
+            }
             bus.emit(job, "stt", "running", 0.0, "모델 로드");
             let s = Stt::load(&spec.model, 0).map_err(|x| e(&x))?;
             self.stt = Some((spec.model.clone(), s));
@@ -151,14 +159,21 @@ impl Worker {
                     return Ok(s);
                 }
                 let t = Instant::now();
-                bus.emit(job, "stt", "running", 0.0, "디코딩");
+                bus.emit(job, "audio", "running", 0.0, "오디오 추출");
                 let pcm = lecnote_stt::decode_pcm(&spec.media, spec.range).map_err(|x| e(&x))?;
-                let (b2, job2) = (bus.clone(), job);
+                bus.emit(job, "audio", "done", 100.0, format!("{:.0}초", pcm.len() as f64 / 16000.0));
+                let (b2, b3, job2) = (bus.clone(), bus.clone(), job);
                 let s = stt
                     .expect("위에서 로드")
-                    .transcribe(&pcm, &spec.lang, spec.beam, glossary.as_deref(), move |p| {
-                        b2.emit(job2, "stt", "progress", p as f32, "")
-                    })
+                    .transcribe(
+                        &pcm,
+                        &spec.lang,
+                        spec.beam,
+                        glossary.as_deref(),
+                        move |p| b2.emit(job2, "stt", "progress", p as f32, ""),
+                        // 처리 중 화면의 "인식된 문장 최근 5줄" (PROMPT 5.2 ③). pct 자리에 시작 초.
+                        move |ms, text| b3.emit(job2, "stt", "segment", ms as f32 / 1000.0, text),
+                    )
                     .map_err(|x| e(&x))?;
                 cache.put("stt", &stt_key, &s).map_err(|x| e(&x))?;
                 bus.emit(job, "stt", "done", 100.0, format!("세그먼트 {}, {:.1}s", s.len(), t.elapsed().as_secs_f64()));
@@ -211,11 +226,7 @@ impl Worker {
                 } else {
                     let t = Instant::now();
                     bus.emit(job, "match", "running", 0.0, "PDF 렌더링");
-                    if !self.pdfium_ready {
-                        let d = std::env::var_os("LECNOTE_PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| home().join("pdfium"));
-                        lecnote_pdf::init(&d).map_err(|x| format!("pdfium 로드 실패 ({}): {x}", d.display()))?;
-                        self.pdfium_ready = true;
-                    }
+                    ensure_pdfium()?;
                     // label: 후보 화면 → (PDF 이름, 쪽, 쪽 텍스트 인덱스)
                     let (mut label, mut cands, mut texts) = (Vec::new(), Vec::new(), Vec::new());
                     for p in &spec.pdfs {
@@ -280,7 +291,8 @@ impl Worker {
             })
             .unwrap_or_default();
         store.replace_results(lecture, &seg_rows, &slide_rows).map_err(|x| e(&x))?;
-        bus.emit(job, "align", "done", 100.0, format!("발화 {}, 슬라이드 {}, 총 {:.1}s", seg_rows.len(), slide_rows.len(), t0.elapsed().as_secs_f64()));
+        let slides_txt = if video { format!(" · 슬라이드 {}장", slide_rows.len()) } else { String::new() };
+        bus.emit(job, "align", "done", 100.0, format!("발화 {}개{slides_txt} · {:.0}초", seg_rows.len(), t0.elapsed().as_secs_f64()));
         Ok(())
     }
 }

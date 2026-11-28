@@ -62,4 +62,16 @@
 - [x] Claude Code headless(`claude -p "/mcp__lecnote__correct_lecture 1"`, --strict-mcp-config, mcp 도구만 허용)로 7/7장 교정
 - [x] 효과: 정답지 CER 8.33% → 5.79%. 79s, 출력 토큰 10.3k
 - [x] 발견·수정: 프롬프트 인자는 문자열, reason null 허용, 용어집 요청 내 중복
-- [ ] 목차 제목 휴리스틱 개선 (지금은 PDF 섹션 머리글), 슬라이드 이미지 width 파라미터, get_related/search/export/materials (M10~M15)
+- [ ] 목차 제목 휴리스틱 개선 (M7에서 이어서)
+
+## M7 UI 골격
+- [x] app/: Vite 8 + React 19 + TS 7 + Tailwind 4 + shadcn(radix) + Tauri 2.12, 폰트 Pretendard/JetBrains Mono 번들
+- [x] 디자인 토큰(design-research C) 적용, shadcn 기본값 정리 (transition-all, 3px 링, 알약, blur, Geist 제거)
+- [x] Tauri 셸: daemon 프록시 명령 + SSE→이벤트, 토큰은 웹뷰에 안 감. crates/client로 MCP와 daemon 연결 코드 공유
+- [x] daemon: 파일 분류(11.4), 과목 목록, 길이(ffprobe), 실시간 문장 이벤트, 다시 시도(요청 JSON 저장), DB 열 자동 추가 마이그레이션, 재시작 후 작업 상태 DB 대체
+- [x] ① 라이브러리 표 (검색 /, 과목 필터, Ctrl+N, 드롭하면 추가 창), ② 강의 추가 (분류 표, 역할 수정, 과목 datalist), ③ 처리 중 (단계, 진행 바, 경과/남음, 최근 5줄, 다시 시도)
+- [x] 브라우저 미리보기로 실제 daemon 연결 확인 (90초 클립 37초 처리), 라이트/다크, 포커스 링, 체크리스트 G 코드 grep
+- [x] Tauri 디버그 앱 실행 확인
+- [ ] unslop 플러그인 검수 (설치 승인 필요)
+- [ ] Tauri 창에서 드래그 드롭/파일 선택 직접 확인
+- [ ] 반복 환각 로컬 감지 (처리 중 화면에서도 보임) (지금은 PDF 섹션 머리글), 슬라이드 이미지 width 파라미터, get_related/search/export/materials (M10~M15)

@@ -12,8 +12,8 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
-use std::time::Duration;
+use lecnote_client::{Daemon, Method};
+use std::sync::Arc;
 
 type R = Result<CallToolResult, ErrorData>;
 
@@ -25,9 +25,6 @@ fn fail(t: impl Into<String>) -> R {
     Ok(CallToolResult::error(vec![ContentBlock::text(t.into())]))
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("LECNOTE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("lecnote"))
-}
 
 /// LECNOTE_SCOPE: `lecture:42` | `subject:자료구조` | `all`(기본). 앱 채팅이 세션마다 넣어 범위를 강제한다.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +45,7 @@ fn parse_scope(s: &str) -> Scope {
 
 #[derive(Clone)]
 struct Lecnote {
-    http: reqwest::Client,
+    daemon: Arc<Daemon>,
     scope: Scope,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
@@ -125,72 +122,30 @@ struct AddTerms {
 
 impl Lecnote {
     fn new() -> Self {
+        // daemon은 MCP 서버와 같은 폴더에 설치된다
+        let exe = std::env::current_exe().unwrap_or_default().with_file_name("lecnote-daemon.exe");
         Self {
-            http: reqwest::Client::new(),
+            daemon: Arc::new(Daemon::new(exe)),
             scope: parse_scope(&std::env::var("LECNOTE_SCOPE").unwrap_or_default()),
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
     }
 
-    /// daemon.json(포트, 토큰)을 매번 읽는다 → daemon이 재시작돼도 따라간다.
-    fn conn(&self) -> Option<(String, String, u64)> {
-        let v: Value = serde_json::from_slice(&std::fs::read(home().join("daemon.json")).ok()?).ok()?;
-        Some((format!("http://127.0.0.1:{}", v["port"]), v["token"].as_str()?.to_string(), v["pid"].as_u64().unwrap_or(0)))
-    }
-
-    /// daemon이 안 떠 있으면 같은 폴더의 lecnote-daemon.exe를 분리 프로세스로 띄운다.
-    /// MCP 서버는 Claude 세션과 같이 죽지만 1시간짜리 인식은 daemon에서 계속돼야 하므로 (PROMPT 3장).
-    async fn ensure_daemon(&self) -> Result<(String, String), String> {
-        if let Some((base, tok, _)) = self.conn() {
-            if self.http.get(format!("{base}/lectures")).bearer_auth(&tok).timeout(Duration::from_secs(2)).send().await.is_ok() {
-                return Ok((base, tok));
-            }
-        }
-        let old_pid = self.conn().map_or(0, |c| c.2);
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("lecnote-daemon.exe");
-        let mut cmd = std::process::Command::new(&exe);
-        // stdout은 MCP 프로토콜 전용이라 daemon 출력이 섞이면 안 된다 → 전부 null
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        }
-        cmd.spawn().map_err(|e| format!("daemon 실행 실패 ({}): {e}", exe.display()))?;
-        for _ in 0..75 {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            if let Some((base, tok, pid)) = self.conn() {
-                if pid != old_pid && self.http.get(format!("{base}/lectures")).bearer_auth(&tok).send().await.is_ok() {
-                    return Ok((base, tok));
-                }
-            }
-        }
-        Err("daemon이 15초 안에 뜨지 않음".into())
-    }
-
-    /// daemon 호출. 성공이면 본문, 아니면 에러 메시지.
-    async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<reqwest::Response, String> {
-        let (base, tok) = self.ensure_daemon().await?;
-        let mut rq = self.http.request(method, format!("{base}{path}")).bearer_auth(tok);
-        if let Some(b) = body {
-            rq = rq.json(&b);
-        }
-        let r = rq.send().await.map_err(|e| e.to_string())?;
-        if r.status().is_success() { Ok(r) } else { Err(format!("{}: {}", r.status(), r.text().await.unwrap_or_default())) }
+    /// daemon 호출 (꺼져 있으면 띄운다). 성공이면 응답, 아니면 에러 메시지.
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<lecnote_client::Response, String> {
+        self.daemon.request(method, path, body).await
     }
 
     async fn get_text(&self, path: &str) -> R {
-        match self.call(reqwest::Method::GET, path, None).await {
+        match self.call(Method::GET, path, None).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }
     }
 
     async fn lectures(&self) -> Result<Vec<Value>, String> {
-        self.call(reqwest::Method::GET, "/lectures", None).await?.json().await.map_err(|e| e.to_string())
+        self.call(Method::GET, "/lectures", None).await?.json().await.map_err(|e| e.to_string())
     }
 
     /// 범위 밖 강의면 Err(거절 메시지)
@@ -259,7 +214,7 @@ impl Lecnote {
             Scope::Lecture(_) => return fail("강의 범위 세션에서는 새 강의를 추가할 수 없습니다"),
         };
         let body = json!({ "media": a.media_path, "pdfs": a.pdfs, "subject": subject, "title": a.title });
-        match self.call(reqwest::Method::POST, "/jobs", Some(body)).await {
+        match self.call(Method::POST, "/jobs", Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }
@@ -286,7 +241,7 @@ impl Lecnote {
     #[tool(description = "슬라이드 화면 이미지 1장. 도표, 수식, 판서처럼 텍스트로 판단이 안 될 때만 쓴다 (토큰이 많이 든다).")]
     async fn get_slide_image(&self, Parameters(s): Parameters<SlideReq>) -> R {
         guard!(self.check(s.lecture_id).await);
-        match self.call(reqwest::Method::GET, &format!("/lectures/{}/slides/{}/image", s.lecture_id, s.slide_no), None).await {
+        match self.call(Method::GET, &format!("/lectures/{}/slides/{}/image", s.lecture_id, s.slide_no), None).await {
             Ok(r) => match r.bytes().await {
                 Ok(b) => Ok(CallToolResult::success(vec![ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(&b), "image/webp")])),
                 Err(e) => fail(e.to_string()),
@@ -299,7 +254,7 @@ impl Lecnote {
     async fn save_correction(&self, Parameters(c): Parameters<Correction>) -> R {
         guard!(self.check(c.lecture_id).await);
         let body = json!({ "edits": c.edits, "summary": c.summary, "title": c.title, "notes": c.notes });
-        match self.call(reqwest::Method::POST, &format!("/lectures/{}/slides/{}/correction", c.lecture_id, c.slide_no), Some(body)).await {
+        match self.call(Method::POST, &format!("/lectures/{}/slides/{}/correction", c.lecture_id, c.slide_no), Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }
@@ -314,7 +269,7 @@ impl Lecnote {
     #[tool(description = "교정 중 발견한 전공 용어를 과목 용어집에 추가 (이미 있는 용어는 건너뜀).")]
     async fn add_glossary_terms(&self, Parameters(a): Parameters<AddTerms>) -> R {
         guard!(self.check_subject(&a.subject).await);
-        match self.call(reqwest::Method::POST, &format!("/glossary/{}", a.subject), Some(json!({ "terms": a.terms }))).await {
+        match self.call(Method::POST, &format!("/glossary/{}", a.subject), Some(json!({ "terms": a.terms }))).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }

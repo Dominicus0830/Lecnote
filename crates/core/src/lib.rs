@@ -58,10 +58,11 @@ impl Cache {
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS lectures (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, media_path TEXT NOT NULL, media_hash TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL, status TEXT NOT NULL, subject TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  kind TEXT NOT NULL, status TEXT NOT NULL, subject TEXT, duration_s REAL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL REFERENCES lectures(id), status TEXT NOT NULL,
-  error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+  error TEXT, spec TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS segments (
   lecture_id INTEGER NOT NULL REFERENCES lectures(id), idx INTEGER NOT NULL, start_ms INTEGER NOT NULL,
   end_ms INTEGER NOT NULL, raw_text TEXT NOT NULL, words_json TEXT NOT NULL, slide_idx INTEGER,
@@ -121,6 +122,10 @@ pub struct LectureInfo {
     pub subject: Option<String>,
     pub slides: i64,
     pub corrected: i64,
+    pub duration_s: Option<f64>,
+    pub created_at: String,
+    /// 가장 최근 처리 작업 (처리 중 화면으로 이동할 때)
+    pub last_job: Option<i64>,
 }
 
 /// 슬라이드 1장 + 그 구간 발화 + 최신 교정본
@@ -150,6 +155,19 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         retry_busy(|| conn.execute_batch(SCHEMA))?;
+        // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
+        for (table, col, decl) in
+            [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT")]
+        {
+            let has: bool = conn.query_row(
+                &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
+                [col],
+                |r| r.get(0),
+            )?;
+            if !has {
+                retry_busy(|| conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"), []))?;
+            }
+        }
         Ok(Self { conn })
     }
 
@@ -174,9 +192,22 @@ impl Store {
         self.conn.execute("UPDATE lectures SET status = ?1 WHERE id = ?2", params![status, id]).map(|_| ())
     }
 
-    pub fn add_job(&self, lecture_id: i64) -> rusqlite::Result<i64> {
-        self.conn.execute("INSERT INTO jobs (lecture_id, status) VALUES (?1, 'queued')", [lecture_id])?;
+    /// `spec`: 요청 JSON. "다시 시도"가 같은 요청을 다시 큐에 넣을 때 쓴다.
+    pub fn add_job(&self, lecture_id: i64, spec: &str) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT INTO jobs (lecture_id, status, spec) VALUES (?1, 'queued', ?2)", params![lecture_id, spec])?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// (상태, 에러). daemon 재시작으로 메모리 상태가 없을 때 쓴다.
+    pub fn job_row(&self, job: i64) -> rusqlite::Result<Option<(String, Option<String>)>> {
+        self.conn.query_row("SELECT status, error FROM jobs WHERE id = ?1", [job], |r| Ok((r.get(0)?, r.get(1)?))).optional()
+    }
+
+    /// (강의 id, 요청 JSON)
+    pub fn job_spec(&self, job: i64) -> rusqlite::Result<Option<(i64, String)>> {
+        self.conn
+            .query_row("SELECT lecture_id, spec FROM jobs WHERE id = ?1 AND spec IS NOT NULL", [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
     }
 
     pub fn set_job(&self, id: i64, status: &str, error: Option<&str>) -> rusqlite::Result<()> {
@@ -210,6 +241,10 @@ impl Store {
         tx.commit()
     }
 
+    pub fn set_duration(&self, id: i64, secs: f64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE lectures SET duration_s = ?1 WHERE id = ?2", params![secs, id]).map(|_| ())
+    }
+
     pub fn set_subject(&self, id: i64, subject: Option<&str>) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE lectures SET subject = ?1 WHERE id = ?2", params![subject, id]).map(|_| ())
     }
@@ -218,8 +253,10 @@ impl Store {
         let mut st = self.conn.prepare(
             "SELECT l.id, l.title, l.kind, l.status, l.subject,
                     (SELECT COUNT(*) FROM slides s WHERE s.lecture_id = l.id),
-                    (SELECT COUNT(DISTINCT c.slide_idx) FROM corrections c WHERE c.lecture_id = l.id)
-             FROM lectures l ORDER BY l.id",
+                    (SELECT COUNT(DISTINCT c.slide_idx) FROM corrections c WHERE c.lecture_id = l.id),
+                    l.duration_s, l.created_at,
+                    (SELECT MAX(j.id) FROM jobs j WHERE j.lecture_id = l.id)
+             FROM lectures l ORDER BY l.id DESC",
         )?;
         st.query_map([], |r| {
             Ok(LectureInfo {
@@ -230,6 +267,9 @@ impl Store {
                 subject: r.get(4)?,
                 slides: r.get(5)?,
                 corrected: r.get(6)?,
+                duration_s: r.get(7)?,
+                created_at: r.get(8)?,
+                last_job: r.get(9)?,
             })
         })?
         .collect()
@@ -338,7 +378,9 @@ mod tests {
     fn slides_group_utterances_and_latest_correction() {
         let mut s = Store::open(Path::new(":memory:")).unwrap();
         let id = s.upsert_lecture("t", "a.mp4", "h", "video").unwrap();
-        let seg = |t: &str, sl| SegmentRow { start_ms: 0, end_ms: 1, raw_text: t.into(), words_json: "[]".into(), slide_idx: Some(sl) };
+        let job = s.add_job(id, r#"{"media":"a.mp4"}"#).unwrap();
+        assert_eq!(s.job_spec(job).unwrap(), Some((id, r#"{"media":"a.mp4"}"#.to_string())));
+        let seg =|t: &str, sl| SegmentRow { start_ms: 0, end_ms: 1, raw_text: t.into(), words_json: "[]".into(), slide_idx: Some(sl) };
         let sl = || SlideRow { start_s: 0.0, end_s: 1.0, image: None, pdf: Some("a.pdf".into()), page: Some(3), score: Some(0.9), text: Some("Type bool".into()) };
         s.replace_results(id, &[seg("가", 0), seg("나", 1), seg("다", 1)], &[sl(), sl()]).unwrap();
         s.add_correction(id, 2, "claude", "나 다 v1", "[]", None, None, None).unwrap();
@@ -350,6 +392,28 @@ mod tests {
         assert_eq!(v[0].page, Some(("a.pdf".into(), 3)));
         let l = &s.list_lectures().unwrap()[0];
         assert_eq!((l.slides, l.corrected), (2, 1));
+    }
+
+    #[test]
+    fn old_db_gets_new_columns() {
+        let p = std::env::temp_dir().join(format!("lecnote-migrate-{}.db", std::process::id()));
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(
+                "CREATE TABLE lectures (id INTEGER PRIMARY KEY, title TEXT NOT NULL, media_path TEXT NOT NULL,
+                 media_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, status TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')));",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        let id = s.upsert_lecture("t", "a", "h", "video").unwrap();
+        s.set_duration(id, 60.0).unwrap();
+        assert_eq!(s.list_lectures().unwrap()[0].duration_s, Some(60.0));
+        drop(s);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", p.display()));
+        }
     }
 
     #[test]

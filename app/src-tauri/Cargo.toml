@@ -1,0 +1,20 @@
+[package]
+name = "lecnote-app"
+version = "0.1.0"
+description = "lecnote 데스크톱 앱"
+edition = "2024"
+
+[lib]
+name = "lecnote_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# daemon 찾기/자동 실행/HTTP 호출 (MCP 서버와 공유)
+lecnote-client = { path = "../../crates/client" }
+tauri = { version = "2", features = [] }
+# 강의 추가에서 "파일 선택" (드래그가 안 되는 상황, 키보드 사용)
+tauri-plugin-dialog = "2"
+serde_json = "1"
