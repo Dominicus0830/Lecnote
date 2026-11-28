@@ -71,6 +71,13 @@ pub async fn list(State(app): State<App>, Query(q): Query<ListQ>) -> Res<Json<Ve
     Ok(Json(cards.into_iter().map(|c| CardOut { preview: (q.due == 1).then(|| c.preview(now)), card: c }).collect()))
 }
 
+/// 시험 범위 카드 전부 + 버튼별 다음 간격 (몰아 복습: 복습 시각과 상관없이)
+pub async fn exam_cards(State(app): State<App>, Path(exam): Path<i64>) -> Res<Json<Vec<CardOut>>> {
+    let now = unix_now();
+    let cards = app.store.lock().unwrap().exam_cards(exam).map_err(ise)?;
+    Ok(Json(cards.into_iter().map(|c| CardOut { preview: Some(c.preview(now)), card: c }).collect()))
+}
+
 #[derive(Deserialize)]
 pub struct CardIn {
     kind: String,

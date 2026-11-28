@@ -81,7 +81,11 @@ export function QuizRun({ source, subjectName, onBack }: { source: QuizSource; s
 
   const load = () =>
     getJson<Question[]>(
-      'quiz' in source ? `/quizzes/${source.quiz}` : `/quizzes/wrong?subject=${source.wrong}${source.concept ? `&concept=${encodeURIComponent(source.concept)}` : ''}`,
+      'quiz' in source
+        ? `/quizzes/${source.quiz}`
+        : 'exam' in source
+          ? `/exams/${source.exam}/questions`
+          : `/quizzes/wrong?subject=${source.wrong}${source.concept ? `&concept=${encodeURIComponent(source.concept)}` : ''}`,
     ).then(
       (l) => {
         setQs(l)

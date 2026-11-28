@@ -9,7 +9,7 @@ import { del, errText, getJson, type Question, type Quiz } from '@/lib/api'
 import { mmdd } from '@/lib/format'
 
 /** 무엇을 풀지: 퀴즈 하나 또는 과목의 틀린 문항 */
-export type QuizSource = { quiz: number; title: string } | { wrong: number; title: string; concept?: string }
+export type QuizSource = { quiz: number; title: string } | { wrong: number; title: string; concept?: string } | { exam: number; title: string }
 
 
 export function Quizzes({ subjectId, onRun }: { subjectId: number; onRun: (s: QuizSource) => void }) {

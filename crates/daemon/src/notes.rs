@@ -1,4 +1,4 @@
-// 학습 노트 HTTP 핸들러: 목록/조회/저장(MCP)/삭제. 요약(summary)과 Mermaid 개념도(map)
+// 학습 노트 HTTP 핸들러: 목록/조회/저장(MCP)/삭제. 요약(summary), Mermaid 개념도(map), 시험·과목 학습 자료(guide)
 
 use crate::App;
 use crate::cards::{Res, bad, ise, lecture_in, resolve_subject};
@@ -37,10 +37,10 @@ pub fn validate(kind: &str, title: &str, body: &str) -> Result<(), String> {
         return Err("Mermaid 머리말(---) 설정은 쓸 수 없습니다.".into());
     }
     match kind {
-        "summary" => Ok(()),
+        "summary" | "guide" => Ok(()),
         "map" if body.contains("```mermaid") => Ok(()),
         "map" => Err("개념도(map)는 ```mermaid 블록이 필요합니다.".into()),
-        _ => Err(format!("알 수 없는 kind입니다: {kind} (summary 또는 map)")),
+        _ => Err(format!("알 수 없는 kind입니다: {kind} (summary, map, guide)")),
     }
 }
 
@@ -67,6 +67,8 @@ pub struct AddReq {
     body: String,
     #[serde(default)]
     author: String,
+    /// 시험 대비 학습 자료면 그 시험
+    exam_id: Option<i64>,
 }
 
 pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Value>> {
@@ -79,7 +81,14 @@ pub async fn add(State(app): State<App>, Json(r): Json<AddReq>) -> Res<Json<Valu
     {
         return Err(bad(format!("회차 {l}는 이 과목 회차가 아닙니다.")));
     }
+    if let Some(e) = r.exam_id {
+        let ok = s.exams(Some(subject), Some(e)).map_err(ise)?.len() == 1;
+        if !ok {
+            return Err(bad(format!("시험 {e}는 이 과목 시험이 아닙니다.")));
+        }
+    }
     let id = s.add_note(subject, r.lecture_id, &r.kind, &r.title, &r.body, author).map_err(ise)?;
+    s.set_note_exam(id, r.exam_id).map_err(ise)?;
     Ok(Json(json!({ "id": id })))
 }
 

@@ -173,7 +173,7 @@ struct SaveDigest {
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct SaveNote {
-    /// summary(개념 단위 요약 노트) 또는 map(Mermaid 개념도)
+    /// summary(개념 단위 요약 노트), map(Mermaid 개념도), guide(과목 전체·시험 범위 학습 자료)
     kind: String,
     /// 노트 제목 (예: "05회차 제어문 요약")
     title: String,
@@ -183,6 +183,8 @@ struct SaveNote {
     subject: Option<String>,
     /// 다루는 회차 (선택)
     lecture_id: Option<i64>,
+    /// 시험 대비 학습 자료면 그 시험 id (요청 문장에 적혀 있음)
+    exam_id: Option<i64>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct OptSubject {
@@ -412,7 +414,7 @@ impl Lecnote {
         }
     }
 
-    #[tool(description = "학습 노트 저장. summary: 슬라이드 순서가 아닌 개념 단위 절, 절마다 근거 범위 [슬라이드 #n–#m]·확인 질문 2~3개, 끝에 '헷갈리는 점' 표. map: ```mermaid 개념도(노드 15개 이하, 간선마다 관계 라벨, accTitle 한 줄, 노드 7개 넘으면 graph TD 아니면 LR) + 바로 아래 근거 줄(슬라이드 번호만, 관계 내용 반복 금지). click·style·classDef·linkStyle·%%{init}·머리말(---) 금지.")]
+    #[tool(description = "학습 노트 저장. summary: 슬라이드 순서가 아닌 개념 단위 절, 절마다 근거 범위 [슬라이드 #n–#m]·확인 질문 2~3개, 끝에 '헷갈리는 점' 표. map: ```mermaid 개념도(노드 15개 이하, 간선마다 관계 라벨, accTitle 한 줄, 노드 7개 넘으면 graph TD 아니면 LR) + 바로 아래 근거 줄(슬라이드 번호만, 관계 내용 반복 금지). click·style·classDef·linkStyle·%%{init}·머리말(---) 금지. guide: 과목 전체·시험 범위 학습 자료. 순서 = ① 범위와 시험 정보 ② 회차별 핵심(근거 [03회차 #5]) ③ 개념 정리 표 ④ 헷갈리는 점 표 ⑤ 개념도 1개(선택) ⑥ 예상 문제 5~10개 ⑦ 맨 아래 '정답과 해설' ⑧ 시험 전 체크리스트. 시험 대비면 exam_id를 넣는다.")]
     async fn save_note(&self, Parameters(mut a): Parameters<SaveNote>) -> R {
         let subject = match self.target_subject(a.subject.take()).await {
             Ok(s) => s,
@@ -424,7 +426,7 @@ impl Lecnote {
         if let Some(l) = a.lecture_id {
             guard!(self.check(l).await);
         }
-        let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "kind": a.kind, "title": a.title, "body": a.body, "author": "claude" });
+        let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "kind": a.kind, "title": a.title, "body": a.body, "author": "claude", "exam_id": a.exam_id });
         match self.call(Method::POST, "/notes", Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),

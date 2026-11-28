@@ -104,6 +104,16 @@ async fn proxy(d: &Daemon, req: tauri::http::Request<Vec<u8>>) -> Result<tauri::
     out.body(body.to_vec()).map_err(|e| e.to_string())
 }
 
+/// 노트 내보내기: 사용자가 저장 창에서 고른 경로에 HTML을 쓴다. .html/.htm만 (다른 파일을 덮어쓰지 못하게)
+#[tauri::command]
+fn save_html(path: std::path::PathBuf, html: String) -> Result<(), String> {
+    let ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    if !ok {
+        return Err("HTML 파일(.html)로만 저장할 수 있습니다".into());
+    }
+    std::fs::write(&path, html).map_err(|e| format!("저장하지 못했습니다: {e}"))
+}
+
 /// 앱 창이 앱 화면 밖으로 이동하지 못하게 한다 (Claude 답·노트 속 링크, 도식 링크 등 어떤 경로든).
 /// 배포판은 http://tauri.localhost, 개발 중에는 Vite(localhost:1420)만 허용
 fn same_app(url: &tauri::Url) -> bool {
@@ -139,7 +149,7 @@ pub fn run() {
                 responder.respond(res);
             });
         })
-        .invoke_handler(tauri::generate_handler![api, watch_job, watch_chat, unwatch])
+        .invoke_handler(tauri::generate_handler![api, watch_job, watch_chat, unwatch, save_html])
         .run(tauri::generate_context!())
         .expect("tauri 실행 실패");
 }

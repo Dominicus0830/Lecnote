@@ -80,3 +80,10 @@ export function mmdd(t: number) {
   const d = new Date(t * 1000)
   return `${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
 }
+
+/** 시험 날짜 "2026-12-10" → "D-11" / "오늘" / "지남" (현지 날짜 기준) */
+export function dday(date: string, now = new Date()) {
+  const [y, m, d] = date.split('-').map(Number)
+  const days = Math.round((new Date(y, m - 1, d).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000)
+  return days === 0 ? '오늘' : days > 0 ? `D-${days}` : '지남'
+}

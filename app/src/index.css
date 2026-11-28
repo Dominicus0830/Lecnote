@@ -205,3 +205,18 @@
 .hide-edge-labels .mermaid-figure span.edgeLabel:not(.shown) p:not(:empty) { position: relative; color: transparent; cursor: pointer; }
 .hide-edge-labels .mermaid-figure span.edgeLabel:not(.shown) p:not(:empty)::after { content: "?"; position: absolute; inset: 0; color: var(--muted-foreground); text-align: center; }
 .mermaid-figure svg { height: auto; }
+
+/* PDF로 인쇄: 노트 본문(.print-area)만 흰 종이에 검은 글자로. 아이콘 줄·패널·머리글은 숨김 */
+@media print {
+  html, body { background: #fff !important; color: #1a1a1a !important; height: auto !important; }
+  /* 화면 높이·스크롤 칸에 갇히면 첫 화면만 인쇄된다 */
+  .h-dvh, .h-full, main, .min-h-0 { height: auto !important; min-height: 0 !important; }
+  .overflow-auto { overflow: visible !important; }
+  body * { visibility: hidden; }
+  .print-area, .print-area * { visibility: visible; }
+  .print-area { position: absolute; inset: 0 auto auto 0; width: 100%; max-width: none; color: #1a1a1a; }
+  .print-area .mermaid-figure { overflow: visible; }
+  .print-area pre, .print-area table, .print-area svg { break-inside: avoid; }
+  .hide-edge-labels .mermaid-figure span.edgeLabel p:not(:empty) { color: inherit; }
+  .hide-edge-labels .mermaid-figure span.edgeLabel p:not(:empty)::after { content: none; }
+}

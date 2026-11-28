@@ -227,9 +227,14 @@ export type Note = {
   subject_id: number
   lecture_id: number | null
   lecture_no: number | null
-  kind: 'summary' | 'map'
+  kind: 'summary' | 'map' | 'guide'
   title: string
   body: string
   author: 'user' | 'claude'
   created_at: number
+  /** 시험 대비 학습 자료면 그 시험 */
+  exam_id: number | null
 }
+
+/** 시험: 범위 = 회차 id. cards·questions = 범위 안 수, guides = 이 시험의 학습 자료 수 */
+export type Exam = { id: number; subject_id: number; name: string; date: string | null; lectures: number[]; cards: number; questions: number; guides: number }

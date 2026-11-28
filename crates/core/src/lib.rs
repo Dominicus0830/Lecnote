@@ -110,6 +110,10 @@ CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY, quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
   kind TEXT NOT NULL, level TEXT, stem TEXT NOT NULL, choices TEXT, answer TEXT NOT NULL, explanation TEXT NOT NULL,
   lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER, concept TEXT);
+-- 시험(중간·기말·퀴즈): 범위 = 회차 id 목록(JSON). 범위 학습 자료·카드·문항의 기준
+CREATE TABLE IF NOT EXISTS exams (
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, date TEXT, lectures TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);
 -- 슬라이드 정리본: 교정본(말 그대로)을 Claude가 핵심 불릿으로 다시 쓴 것. 리더의 기본 보기. 다시 만들면 덮어쓴다
 CREATE TABLE IF NOT EXISTS slide_digests (
   lecture_id INTEGER NOT NULL REFERENCES lectures(id) ON DELETE CASCADE, slide_no INTEGER NOT NULL,
@@ -193,6 +197,8 @@ pub struct ChatInfo {
     pub tokens_in: i64,
     pub tokens_out: i64,
     pub last_active_at: String,
+    /// 웹 검색·웹 읽기 허용 (학습 자료 만들기 대화만)
+    pub web: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -404,6 +410,21 @@ pub struct Progress {
 }
 
 #[derive(Debug, Serialize)]
+pub struct Exam {
+    pub id: i64,
+    pub subject_id: i64,
+    pub name: String,
+    /// "YYYY-MM-DD" (없으면 날짜 미정)
+    pub date: Option<String>,
+    /// 범위 회차 id
+    pub lectures: Vec<i64>,
+    /// 범위 안 카드 수 / 문항 수 / 이 시험의 학습 자료 수
+    pub cards: i64,
+    pub questions: i64,
+    pub guides: i64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Note {
     pub id: i64,
     pub subject_id: i64,
@@ -414,9 +435,11 @@ pub struct Note {
     pub body: String,
     pub author: String,
     pub created_at: i64,
+    /// 시험 대비 학습 자료면 그 시험
+    pub exam_id: Option<i64>,
 }
 
-const NOTE_COLS: &str = "SELECT n.id, n.subject_id, n.lecture_id, l.no, n.kind, n.title, n.body, n.author, n.created_at
+const NOTE_COLS: &str = "SELECT n.id, n.subject_id, n.lecture_id, l.no, n.kind, n.title, n.body, n.author, n.created_at, n.exam_id
     FROM notes n LEFT JOIN lectures l ON l.id = n.lecture_id";
 
 fn note_row(r: &rusqlite::Row) -> rusqlite::Result<Note> {
@@ -430,6 +453,7 @@ fn note_row(r: &rusqlite::Row) -> rusqlite::Result<Note> {
         body: r.get(6)?,
         author: r.get(7)?,
         created_at: r.get(8)?,
+        exam_id: r.get(9)?,
     })
 }
 
@@ -490,7 +514,7 @@ impl Store {
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
             [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
-             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT"), ("subjects", "new_per_day", "INTEGER"), ("subjects", "reviews_per_day", "INTEGER")]
+             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT"), ("subjects", "new_per_day", "INTEGER"), ("subjects", "reviews_per_day", "INTEGER"), ("chats", "web", "INTEGER NOT NULL DEFAULT 0"), ("notes", "exam_id", "INTEGER")]
         {
             let has: bool = conn.query_row(
                 &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -498,7 +522,13 @@ impl Store {
                 |r| r.get(0),
             )?;
             if !has {
-                retry_busy(|| conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"), []))?;
+                // 여러 연결이 동시에 열면 다른 쪽이 먼저 추가했을 수 있다 → "duplicate column"은 성공으로 본다
+                match retry_busy(|| conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"), [])) {
+                    Err(e) if e.to_string().contains("duplicate column") => {}
+                    r => {
+                        r?;
+                    }
+                }
             }
         }
         // 예전 DB: 강의의 과목 문자열 → 과목 테이블 + 회차 번호(추가한 순서)
@@ -564,7 +594,7 @@ impl Store {
     /// 과목의 대화들 (최근 대화 먼저). `id`를 주면 그 대화 하나
     pub fn chats(&self, subject: Option<i64>, id: Option<i64>) -> rusqlite::Result<Vec<ChatInfo>> {
         let mut st = self.conn.prepare(
-            "SELECT c.id, c.subject_id, c.lecture_id, l.title, c.title, c.claude_sid, c.started, c.tokens_in, c.tokens_out, c.last_active_at
+            "SELECT c.id, c.subject_id, c.lecture_id, l.title, c.title, c.claude_sid, c.started, c.tokens_in, c.tokens_out, c.last_active_at, c.web
              FROM chats c LEFT JOIN lectures l ON l.id = c.lecture_id
              WHERE (?1 IS NULL OR c.subject_id = ?1) AND (?2 IS NULL OR c.id = ?2)
              ORDER BY c.last_active_at DESC, c.id DESC",
@@ -581,9 +611,15 @@ impl Store {
                 tokens_in: r.get(7)?,
                 tokens_out: r.get(8)?,
                 last_active_at: r.get(9)?,
+                web: r.get(10)?,
             })
         })?
         .collect()
+    }
+
+    /// 웹 검색 허용 대화로 표시 (학습 자료 만들기). 프로세스를 새로 띄울 때 반영된다
+    pub fn set_chat_web(&self, id: i64, web: bool) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE chats SET web = ?2 WHERE id = ?1", params![id, web]).map(|_| ())
     }
 
     pub fn set_chat_title(&self, id: i64, title: &str) -> rusqlite::Result<()> {
@@ -907,6 +943,81 @@ impl Store {
         self.conn
             .prepare("SELECT slide_no, body FROM slide_digests WHERE lecture_id = ?1")?
             .query_map([lecture], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    /// 노트를 시험 대비 자료로 묶는다
+    pub fn set_note_exam(&self, note: i64, exam: Option<i64>) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE notes SET exam_id = ?2 WHERE id = ?1", params![note, exam]).map(|_| ())
+    }
+
+    /// 시험 추가. 범위는 회차 id 목록
+    pub fn add_exam(&self, subject: i64, name: &str, date: Option<&str>, lectures: &[i64]) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO exams (subject_id, name, date, lectures, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![subject, name.trim(), date, serde_json::to_string(lectures).unwrap_or_default(), unix_now()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn update_exam(&self, id: i64, name: &str, date: Option<&str>, lectures: &[i64]) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "UPDATE exams SET name = ?2, date = ?3, lectures = ?4 WHERE id = ?1",
+                params![id, name.trim(), date, serde_json::to_string(lectures).unwrap_or_default()],
+            )
+            .map(|_| ())
+    }
+
+    pub fn delete_exam(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE notes SET exam_id = NULL WHERE exam_id = ?1", [id])?;
+        self.conn.execute("DELETE FROM exams WHERE id = ?1", [id]).map(|_| ())
+    }
+
+    /// 과목의 시험 (날짜 가까운 순, 날짜 없는 것은 뒤) + 범위 안 카드·문항 수, 학습 자료 수
+    pub fn exams(&self, subject: Option<i64>, id: Option<i64>) -> rusqlite::Result<Vec<Exam>> {
+        self.conn
+            .prepare(
+                "SELECT e.id, e.subject_id, e.name, e.date, e.lectures,
+                   (SELECT COUNT(*) FROM cards c WHERE c.lecture_id IN (SELECT value FROM json_each(e.lectures))),
+                   (SELECT COUNT(*) FROM questions q WHERE q.lecture_id IN (SELECT value FROM json_each(e.lectures))),
+                   (SELECT COUNT(*) FROM notes n WHERE n.exam_id = e.id)
+                 FROM exams e WHERE (?1 IS NULL OR e.subject_id = ?1) AND (?2 IS NULL OR e.id = ?2)
+                 ORDER BY e.date IS NULL, e.date, e.id",
+            )?
+            .query_map(params![subject, id], |r| {
+                let lectures: String = r.get(4)?;
+                Ok(Exam {
+                    id: r.get(0)?,
+                    subject_id: r.get(1)?,
+                    name: r.get(2)?,
+                    date: r.get(3)?,
+                    lectures: serde_json::from_str(&lectures).unwrap_or_default(),
+                    cards: r.get(5)?,
+                    questions: r.get(6)?,
+                    guides: r.get(7)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// 시험 범위의 카드 전부 (몰아 복습용, 복습 시각과 상관없이 복습 시각 순)
+    pub fn exam_cards(&self, exam: i64) -> rusqlite::Result<Vec<Card>> {
+        self.conn
+            .prepare(&format!(
+                "{CARD_COLS} WHERE c.lecture_id IN (SELECT value FROM json_each((SELECT lectures FROM exams WHERE id = ?1))) ORDER BY c.due, c.id"
+            ))?
+            .query_map([exam], card_row)?
+            .collect()
+    }
+
+    /// 시험 범위의 문항 전부 (회차·퀴즈 순서)
+    pub fn exam_questions(&self, exam: i64) -> rusqlite::Result<Vec<Question>> {
+        self.conn
+            .prepare(&format!(
+                "{QUESTION_COLS} WHERE q.lecture_id IN (SELECT value FROM json_each((SELECT lectures FROM exams WHERE id = ?1))) ORDER BY q.lecture_id, q.quiz_id, q.idx"
+            ))?
+            .query_map([exam], question_row)?
             .collect()
     }
 
@@ -1474,6 +1585,45 @@ mod tests {
         s.set_digest(lec, 2, "- 둘째").unwrap();
         let d = s.digests(lec).unwrap();
         assert_eq!((d.len(), d[&1].as_str()), (2, "- 다시 정리"), "같은 슬라이드는 덮어쓴다");
+    }
+
+    #[test]
+    fn exams_scope_cards_questions_and_guides() {
+        let mut s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("C++").unwrap();
+        let l1 = s.upsert_lecture("1주차", "a", "h1", "video").unwrap();
+        let l2 = s.upsert_lecture("2주차", "b", "h2", "video").unwrap();
+        s.set_subject(l1, Some("C++")).unwrap();
+        s.set_subject(l2, Some("C++")).unwrap();
+        let card = |f: &str, l: i64| NewCard { kind: "qa".into(), front: f.into(), back: "a".into(), lecture_id: Some(l), slide_no: None, concept: None };
+        s.add_cards(subj, "claude", &[card("a", l1), card("b", l2), card("c", l2)]).unwrap();
+        let q = NewQuestion {
+            kind: "short".into(),
+            level: None,
+            stem: "q".into(),
+            choices: vec![],
+            answer: "a".into(),
+            explanation: "e".into(),
+            lecture_id: Some(l1),
+            slide_no: None,
+            concept: None,
+        };
+        s.add_quiz(subj, None, "퀴즈", "claude", &[q]).unwrap();
+        let mid = s.add_exam(subj, " 중간고사 ", Some("2026-12-10"), &[l1]).unwrap();
+        let fin = s.add_exam(subj, "기말고사", None, &[l1, l2]).unwrap();
+        let ex = s.exams(Some(subj), None).unwrap();
+        assert_eq!(ex.iter().map(|e| e.id).collect::<Vec<_>>(), [mid, fin], "날짜 있는 시험 먼저");
+        assert_eq!((ex[0].name.as_str(), ex[0].cards, ex[0].questions), ("중간고사", 1, 1));
+        assert_eq!((ex[1].cards, ex[1].lectures.len()), (3, 2));
+        assert_eq!(s.exam_cards(fin).unwrap().len(), 3);
+        assert_eq!(s.exam_questions(mid).unwrap().len(), 1);
+        let n = s.add_note(subj, None, "guide", "중간 대비", "## 범위", "claude").unwrap();
+        s.set_note_exam(n, Some(mid)).unwrap();
+        assert_eq!(s.exams(None, Some(mid)).unwrap()[0].guides, 1);
+        s.update_exam(mid, "중간고사", Some("2026-12-11"), &[l2]).unwrap();
+        assert_eq!(s.exam_cards(mid).unwrap().len(), 2, "범위를 바꾸면 카드도 바뀐다");
+        s.delete_exam(mid).unwrap();
+        assert_eq!(s.note(n).unwrap().unwrap().exam_id, None, "시험을 지워도 자료는 남는다");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod api;
 mod cards;
 mod chat;
+mod exams;
 mod notes;
 mod pipeline;
 mod quiz;
@@ -104,6 +105,10 @@ async fn main() {
         .route("/quizzes", get(quiz::list).post(quiz::add))
         .route("/quizzes/wrong", get(quiz::wrong))
         .route("/progress", get(quiz::progress))
+        .route("/exams", get(exams::list).post(exams::add))
+        .route("/exams/{id}", patch(exams::update).delete(exams::delete))
+        .route("/exams/{id}/cards", get(cards::exam_cards))
+        .route("/exams/{id}/questions", get(exams::questions))
         .route("/notes", get(notes::list).post(notes::add))
         .route("/notes/{id}", get(notes::get).delete(notes::delete))
         .route("/quizzes/{id}", get(quiz::get).delete(quiz::delete))

@@ -48,3 +48,11 @@ test('현지 날짜 기준 오늘이면 시각, 아니면 날짜 (한국 새벽�
   assert.equal(when('2026-11-28 02:10:00', now), '02:10')
   assert.equal(when('2026-11-27 23:50:00', now), '11.27')
 })
+
+test('시험 D-day는 현지 날짜 기준', async () => {
+  const { dday } = await import('./format.ts')
+  const now = new Date(2026, 10, 29, 23, 30)
+  assert.equal(dday('2026-11-29', now), '오늘')
+  assert.equal(dday('2026-12-10', now), 'D-11')
+  assert.equal(dday('2026-11-28', now), '지남')
+})

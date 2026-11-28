@@ -1,5 +1,6 @@
 // 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습, 퀴즈 풀이, 노트). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
 import { useEffect, useState } from 'react'
+import { Library } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, type Chat as ChatT, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { Chat } from '@/screens/Chat'
@@ -16,6 +17,7 @@ import { NewChatDialog } from '@/screens/SubjectHome'
 /** 회차를 열면: 처리가 끝났으면 리더, 아니면 처리 중 화면 */
 type Job = { lecture: Lecture; job: number; read: boolean }
 const LAST = 'lecnote.subject'
+const PANEL = 'lecnote.panel'
 
 export default function App() {
   const [subjects, setSubjects] = useState<SubjectT[] | null>(null)
@@ -32,9 +34,16 @@ export default function App() {
   /** 과목별 마지막 탭 (회차를 열었다 돌아와도 유지) */
   const [tabs, setTabs] = useState<Record<number, Tab>>({})
   const [newChat, setNewChat] = useState(false)
-  const [review, setReview] = useState(false)
+  /** 복습 화면: true = 오늘 복습, {id, title} = 시험 범위 몰아 복습 */
+  const [review, setReview] = useState<boolean | { id: number; title: string }>(false)
   const [quiz, setQuiz] = useState<QuizSource | null>(null)
   const [note, setNote] = useState<number | null>(null)
+  /** 과목 패널 펼침 (앱을 다시 열어도 기억) */
+  const [panel, setPanel] = useState(() => localStorage.getItem(PANEL) !== 'closed')
+  const setPanelOpen = (o: boolean) => {
+    localStorage.setItem(PANEL, o ? 'open' : 'closed')
+    setPanel(o)
+  }
 
   const load = () =>
     Promise.all([getJson<SubjectT[]>('/subjects'), getJson<Lecture[]>('/lectures')]).then(
@@ -108,10 +117,34 @@ export default function App() {
     )
   if (!subjects) return <p className="p-6 text-muted-foreground">불러오는 중입니다.</p>
 
+  // 리더·대화·복습·퀴즈·노트는 읽기에 집중: 과목 패널을 접어 본문 폭을 확보한다
+  const full = !!job?.read || chat != null || review || !!quiz || note != null
+  /** 아이콘 줄의 "과목": 전체 화면이면 과목 화면으로 돌아가며 패널을 열고, 아니면 패널을 접었다 편다 */
+  const onRail = () => {
+    if (full) {
+      setJob(null)
+      setChat(null)
+      setReview(false)
+      setQuiz(null)
+      setNote(null)
+      setPanelOpen(true)
+    } else setPanelOpen(!panel)
+  }
   return (
     <div className="flex h-dvh">
-      {/* 리더는 읽기에 집중: 과목 목록을 접어 가운데 본문 폭을 확보한다 */}
-      {!job?.read && chat == null && !review && !quiz && note == null && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
+      {/* 아이콘 줄 (RustRover·Canvas 왼쪽 막대처럼). 지금은 과목 하나, Canvas 연결 등은 여기에 더한다 */}
+      <nav aria-label="앱" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-surface py-3">
+        <button
+          aria-pressed={panel && !full}
+          aria-label="과목 목록"
+          className={`flex w-12 flex-col items-center gap-1 rounded-md py-2 text-[11px] transition-colors ${panel && !full ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`}
+          onClick={onRail}
+        >
+          <Library className="size-5" strokeWidth={1.75} />
+          과목
+        </button>
+      </nav>
+      {panel && !full && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (
@@ -133,10 +166,11 @@ export default function App() {
           {note != null && subject ? (
             <NoteView key={note} id={note} subjectName={subject.name} onBack={() => setNote(null)} />
           ) : quiz && subject ? (
-            <QuizRun key={'quiz' in quiz ? `q${quiz.quiz}` : `wrong-${quiz.concept ?? ''}`} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />
+            <QuizRun key={JSON.stringify(quiz)} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />
           ) : review && subject ? (
             <Review
-              key={subject.id}
+              key={`${subject.id}-${typeof review === 'object' ? review.id : 'due'}`}
+              exam={typeof review === 'object' ? review : undefined}
               subjectId={subject.id}
               subjectName={subject.name}
               onBack={() => {
@@ -200,6 +234,7 @@ export default function App() {
               tab={(subjectId != null && tabs[subjectId]) || 'home'}
               onTab={(t) => subjectId != null && setTabs((m) => ({ ...m, [subjectId]: t }))}
               onReview={() => setReview(true)}
+              onExamReview={setReview}
               onQuiz={setQuiz}
               onNote={setNote}
             />

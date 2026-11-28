@@ -1,5 +1,5 @@
 // 복습 화면: 오늘 복습할 카드를 한 장씩. Space로 답 보기, 1~4로 평가(다시/어려움/알맞음/쉬움), Z로 마지막 평가 되돌리기, Esc로 나가기. "다시" 카드는 10분 뒤에 다시 나온다
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, postJson, type Card } from '@/lib/api'
@@ -14,7 +14,18 @@ function pick(list: Card[], last: number | null, now: number) {
   return ready.find((c) => c.id !== last) ?? ready[0] ?? null
 }
 
-export function Review({ subjectId, subjectName, onBack }: { subjectId: number; subjectName: string; onBack: () => void }) {
+export function Review({
+  subjectId,
+  subjectName,
+  exam,
+  onBack,
+}: {
+  subjectId: number
+  subjectName: string
+  /** 시험 범위 몰아 복습: 복습 시각과 상관없이 범위 카드 전부, 다시가 아니면 이번 복습에서 뺀다 */
+  exam?: { id: number; title: string }
+  onBack: () => void
+}) {
   const [list, setList] = useState<Card[] | null>(null)
   const [card, setCard] = useState<Card | null>(null)
   const [last, setLast] = useState<number | null>(null)
@@ -26,10 +37,16 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
   const [now, setNow] = useState(() => Date.now() / 1000)
   /** 방금 평가한 카드 (한 번만 되돌릴 수 있다) */
   const [undoable, setUndoable] = useState<number | null>(null)
+  /** 몰아 복습에서 이번에 끝낸 카드 (다시가 아닌 평가) */
+  const cleared = useRef<Set<number>>(new Set())
+  const url = exam ? `/exams/${exam.id}/cards` : `/cards?subject=${subjectId}&due=1`
+  /** 몰아 복습은 끝낸 카드를 빼고, 복습 시각을 보지 않는다 */
+  const fresh = (l: Card[]) => (exam ? l.filter((c) => !cleared.current.has(c.id)).map((c) => ({ ...c, due: 0 })) : l)
 
   const load = (prev: number | null) =>
-    getJson<Card[]>(`/cards?subject=${subjectId}&due=1`).then(
-      (l) => {
+    getJson<Card[]>(url).then(
+      (all) => {
+        const l = fresh(all)
         const t = Date.now() / 1000
         setList(l)
         setNow(t)
@@ -64,6 +81,7 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
       .then(
         () => {
           setRated((s) => new Set(s).add(card.id))
+          if (exam && g > 1) cleared.current.add(card.id)
           setUndoable(card.id)
           return load(card.id)
         },
@@ -78,7 +96,10 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
     const id = undoable
     setPending(true)
     postJson(`/cards/${id}/undo`, {})
-      .then(() => getJson<Card[]>(`/cards?subject=${subjectId}&due=1`))
+      .then(() => {
+        cleared.current.delete(id)
+        return getJson<Card[]>(url).then(fresh)
+      })
       .then(
         (l) => {
           setList(l)
@@ -117,7 +138,7 @@ export function Review({ subjectId, subjectName, onBack }: { subjectId: number; 
           <ArrowLeft strokeWidth={1.75} />
         </Button>
         <span className="text-muted-foreground">{subjectName}</span>
-        <h1 className="text-lg font-semibold">복습</h1>
+        <h1 className="truncate text-lg font-semibold">{exam ? `${exam.title} 범위 복습` : '복습'}</h1>
         {undoable != null && (
           <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" disabled={pending} onClick={undo}>
             되돌리기 <kbd>Z</kbd>

@@ -1,15 +1,18 @@
-// 노트 탭(요약 노트·개념도 목록, 삭제) + 노트 화면(마크다운 본문, 개념도는 관계 라벨을 가렸다가 공개). 노트는 학습 대화에서 Claude가 만든다
+// 노트 탭(요약 노트·개념도·학습 자료 목록, 삭제) + 노트 화면(마크다운 본문, 개념도는 관계 라벨을 가렸다가 공개, HTML 저장·PDF 인쇄). 노트는 학습 대화에서 Claude가 만든다
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { del, errText, getJson, type Note } from '@/lib/api'
+import { invoke } from '@tauri-apps/api/core'
+import { save } from '@tauri-apps/plugin-dialog'
+import { del, errText, getJson, isTauri, type Note } from '@/lib/api'
+import { fileName, noteHtml } from '@/lib/exportNote'
 import { mmdd } from '@/lib/format'
 import { Md } from './Chat'
 
-const KIND: Record<Note['kind'], string> = { summary: '요약', map: '개념도' }
+const KIND: Record<Note['kind'], string> = { summary: '요약', map: '개념도', guide: '학습 자료' }
 
 export function Notes({ subjectId, onOpen }: { subjectId: number; onOpen: (id: number) => void }) {
   const [notes, setNotes] = useState<Note[] | null>(null)
@@ -181,6 +184,30 @@ export function NoteView({ id, subjectName, onBack }: { id: number; subjectName:
   }, [onBack])
 
   const hasMap = note?.kind === 'map'
+  const [exportMsg, setExportMsg] = useState<string | null>(null)
+  /** 그려진 본문(개념도 SVG 포함, 관계 라벨은 보이게)을 HTML 한 장으로. 앱에서는 저장 창, 브라우저에서는 내려받기 */
+  const exportHtml = async () => {
+    const body = article.current?.querySelector('.md')?.innerHTML
+    if (!note || !body) return
+    const meta = `${KIND[note.kind]}${note.lecture_no != null ? ` · ${String(note.lecture_no).padStart(2, '0')}회차` : ''} · ${subjectName} · lecnote`
+    const html = noteHtml(note.title, meta, body)
+    try {
+      if (isTauri) {
+        const path = await save({ defaultPath: fileName(note.title), filters: [{ name: 'HTML', extensions: ['html'] }] })
+        if (!path) return
+        await invoke('save_html', { path, html })
+        setExportMsg(`저장했습니다. ${path}`)
+      } else {
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+        a.download = fileName(note.title)
+        a.click()
+        URL.revokeObjectURL(a.href)
+      }
+    } catch (e) {
+      setExportMsg(`저장하지 못했습니다. ${errText(e)}`)
+    }
+  }
   const toggle = () => {
     // 다시 가리면 하나씩 연 라벨도 닫는다
     if (!hidden) article.current?.querySelectorAll('span.edgeLabel.shown').forEach((s) => s.classList.remove('shown'))
@@ -196,12 +223,25 @@ export function NoteView({ id, subjectName, onBack }: { id: number; subjectName:
         <h1 className="truncate text-lg font-semibold" title={note?.title}>
           {note?.title}
         </h1>
-        {hasMap && (
-          <Button variant="outline" size="sm" className="ml-auto" onClick={toggle}>
-            {hidden ? '관계 모두 보기' : '관계 다시 가리기'}
-          </Button>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {hasMap && (
+            <Button variant="outline" size="sm" onClick={toggle}>
+              {hidden ? '관계 모두 보기' : '관계 다시 가리기'}
+            </Button>
+          )}
+          {note && (
+            <>
+              <Button variant="ghost" size="sm" onClick={exportHtml}>
+                HTML로 저장
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => window.print()}>
+                PDF로 인쇄
+              </Button>
+            </>
+          )}
+        </div>
       </div>
+      {exportMsg && <p className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground">{exportMsg}</p>}
       <div className="min-h-0 flex-1 overflow-auto px-6 py-8">
         {error && (
           <p className="flex items-center gap-3 text-destructive">
@@ -219,7 +259,7 @@ export function NoteView({ id, subjectName, onBack }: { id: number; subjectName:
           <article
             ref={article}
             tabIndex={-1}
-            className={`mx-auto flex flex-col gap-4 text-read outline-none ${hasMap ? 'max-w-5xl' : 'max-w-[68ch]'} ${hasMap && hidden ? 'hide-edge-labels' : ''}`}
+            className={`print-area mx-auto flex flex-col gap-4 text-read outline-none ${hasMap ? 'max-w-5xl' : 'max-w-[68ch]'} ${hasMap && hidden ? 'hide-edge-labels' : ''}`}
           >
             <p className="text-xs text-muted-foreground">
               {KIND[note.kind]}
