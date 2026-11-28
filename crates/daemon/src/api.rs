@@ -32,10 +32,10 @@ fn mmss(s: f64) -> String {
 fn utter_text(v: &SlideView, marked: bool) -> String {
     v.utterances
         .iter()
-        .map(|(raw, wj)| {
-            let words: Vec<Word> = serde_json::from_str(wj).unwrap_or_default();
+        .map(|u| {
+            let words: Vec<Word> = serde_json::from_str(&u.words_json).unwrap_or_default();
             if words.is_empty() {
-                return raw.clone();
+                return u.raw.clone();
             }
             let seg = Segment { start_ms: 0, end_ms: 0, text: String::new(), words };
             if marked { seg.marked(LOW_P) } else { seg.marked(-1.0) }
@@ -46,8 +46,8 @@ fn utter_text(v: &SlideView, marked: bool) -> String {
 
 /// 슬라이드 제목 1줄: 교정 때 Claude가 준 제목 > PDF 텍스트에서 단어 2개 이상인 첫 줄
 fn title_of(v: &SlideView) -> String {
-    if let Some((_, Some(t), _)) = &v.corrected {
-        return t.clone();
+    if let Some(t) = v.corrected.as_ref().and_then(|c| c.title.clone()) {
+        return t;
     }
     v.text
         .as_deref()
@@ -106,8 +106,8 @@ pub async fn slides(State(app): State<App>, Path(id): Path<i64>, Query(r): Query
             out += &format!("슬라이드: {}\n", flat.chars().take(1500).collect::<String>());
         }
         out += &format!("원문: {}\n", utter_text(s, true));
-        if let Some((c, _, ver)) = &s.corrected {
-            out += &format!("교정본(v{ver}, edits는 이 글 기준): {c}\n");
+        if let Some(c) = &s.corrected {
+            out += &format!("교정본(v{}, edits는 이 글 기준): {}\n", c.version, c.text);
         }
         out += "\n";
     }
@@ -115,6 +115,43 @@ pub async fn slides(State(app): State<App>, Path(id): Path<i64>, Query(r): Query
         out += &format!("(한 번에 최대 {MAX_SLIDES}장. 다음은 from={})\n", to + 1);
     }
     Ok(out)
+}
+
+/// 리더 화면 한 번에: 슬라이드마다 시각, 제목, 교정본(요약 포함), 발화(시각 + 단어 확률), 원문 텍스트
+pub async fn reader(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
+    let s = app.store.lock().unwrap();
+    let (media, title, kind) = s.lecture_media(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "회차 없음".into()))?;
+    let v = s.slides(id, 1, i64::MAX / 2).map_err(ise)?;
+    drop(s);
+    let slides: Vec<Value> = v
+        .iter()
+        .map(|sl| {
+            let utts: Vec<Value> = sl
+                .utterances
+                .iter()
+                .map(|u| {
+                    let words: Vec<Word> = serde_json::from_str(&u.words_json).unwrap_or_default();
+                    json!({ "start_ms": u.start_ms, "end_ms": u.end_ms, "text": u.raw, "words": words })
+                })
+                .collect();
+            json!({
+                "no": sl.no, "start_s": sl.start_s, "end_s": sl.end_s, "title": title_of(sl),
+                "image": sl.image.is_some(),
+                "page": sl.page.as_ref().map(|(pdf, p)| json!({ "pdf": std::path::Path::new(pdf).file_name().map(|f| f.to_string_lossy()), "page": p })),
+                "raw": utter_text(sl, false), "corrected": sl.corrected, "utterances": utts,
+            })
+        })
+        .collect();
+    let has_media = std::path::Path::new(&media).is_file();
+    Ok(Json(json!({ "id": id, "title": title, "kind": kind, "has_media": has_media, "slides": slides })))
+}
+
+/// 회차 영상/음성 파일. Range 요청을 받아 리더에서 아무 시점으로나 이동할 수 있다.
+pub async fn media(State(app): State<App>, Path(id): Path<i64>, req: axum::extract::Request) -> Res<Response> {
+    use tower::ServiceExt;
+    let (path, ..) = app.store.lock().unwrap().lecture_media(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "회차 없음".into()))?;
+    let r = tower_http::services::ServeFile::new(path).oneshot(req).await.map_err(ise)?;
+    Ok(r.map(Body::new))
 }
 
 pub async fn slide_image(State(app): State<App>, Path((id, no)): Path<(i64, i64)>) -> Res<Response> {
@@ -142,7 +179,7 @@ pub async fn save_correction(State(app): State<App>, Path((id, no)): Path<(i64, 
     let s = app.store.lock().unwrap();
     let v = s.slides(id, no, no).map_err(ise)?;
     let slide = v.first().ok_or((StatusCode::NOT_FOUND, format!("슬라이드 #{no} 없음")))?;
-    let base = slide.corrected.as_ref().map_or_else(|| utter_text(slide, false), |c| c.0.clone());
+    let base = slide.corrected.as_ref().map_or_else(|| utter_text(slide, false), |c| c.text.clone());
     let r = correct::apply_edits(&base, &req.edits);
     let changed = r.applied > 0 || req.title.is_some() || req.summary.is_some() || req.notes.is_some();
     let version = if changed {

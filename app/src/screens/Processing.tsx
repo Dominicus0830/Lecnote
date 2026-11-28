@@ -83,9 +83,9 @@ function Nums({ text }: { text: string }) {
   )
 }
 
-type Props = { lecture: Lecture; job: number; backLabel: string; onBack: () => void; onRetry: (job: number) => void }
+type Props = { lecture: Lecture; job: number; backLabel: string; onBack: () => void; onRetry: (job: number) => void; onRead: () => void }
 
-export function Processing({ lecture, job, backLabel, onBack, onRetry }: Props) {
+export function Processing({ lecture, job, backLabel, onBack, onRetry, onRead }: Props) {
   const [s, dispatch] = useReducer(reduce, undefined, init)
   const [now, setNow] = useState(() => Date.now())
 
@@ -173,8 +173,8 @@ export function Processing({ lecture, job, backLabel, onBack, onRetry }: Props) 
               </>
             ) : null}
           </p>
-          <Button variant="outline" size="sm" onClick={onBack}>
-            회차 목록
+          <Button size="sm" onClick={onRead}>
+            노트 열기
           </Button>
         </div>
       )}

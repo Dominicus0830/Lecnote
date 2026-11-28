@@ -114,3 +114,14 @@
 - 빌드: Bash 셸엔 VULKAN_SDK/cmake PATH가 없음 → PowerShell에서 레지스트리 PATH 다시 읽고 VULKAN_SDK 지정 후 cargo build.
   실행 중 daemon이 exe를 잠그므로 빌드 전에 종료.
 - bench/home-m6 DB 마이그레이션 전 백업: library.pre-subjects.db
+
+## M8 노트 리더 (2026-11-28)
+- 영상/이미지: <img>/<video>는 헤더를 못 붙임 → Tauri 커스텀 스킴이 토큰을 붙여 daemon으로 전달 (토큰은 웹뷰에 안 감).
+  WebView2 형식 `http://lecnote.localhost/...`만 지원 (Windows 전용 앱). "bytes=N-"는 N~N+4MB로 잘라 큰 영상을 메모리에 통째로 안 올림.
+- daemon 영상 응답은 tower-http ServeFile (Range/Content-Type 처리). 의존성은 lock에 이미 있던 tower-http 0.6, tower 0.5.
+- 교정본은 슬라이드 단위 한 덩어리라 문장별 시각이 없음 → 문장 클릭 이동·현재 문장 표시는 원문 보기에서만. 교정본에선 시각 줄 클릭 = 슬라이드 시작으로.
+- 저신뢰 표시도 원문 보기에서만 (교정본엔 확률이 없음).
+- 차이 숫자 경고: 처음엔 "숫자가 들어간 변경"이면 다 표시 → "0이래요 → [?0이래요]" 오탐. 숫자열(\d+ 목록)이 달라진 경우만으로 수정.
+- J = 다음, K = 이전 (vim 방향).
+- 리더에선 과목 사이드바를 숨김: 1280 창에서 224+220+340을 빼면 본문이 500px 아래로 좁아짐.
+- Lenis는 안 넣음 (새 의존성, 기본 스크롤로 문제 없음).

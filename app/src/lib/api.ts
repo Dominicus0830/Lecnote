@@ -53,6 +53,26 @@ export type JobEvent = {
   seq: number
 }
 
+/** <img>/<video>용 daemon 주소. Tauri는 lecnote 스킴(Rust가 토큰을 붙임), 브라우저 미리보기는 Vite 프록시 */
+// ponytail: Windows WebView2 형식(http://<scheme>.localhost)만. macOS/Linux면 lecnote://localhost
+export const fileUrl = (path: string) => (isTauri ? `http://lecnote.localhost${path}` : `/api${path}`)
+
+export type Word = { text: string; p: number }
+export type Utterance = { start_ms: number; end_ms: number; text: string; words: Word[] }
+export type Corrected = { text: string; title: string | null; version: number; summary: string | null; notes: string | null }
+export type ReaderSlide = {
+  no: number
+  start_s: number
+  end_s: number
+  title: string
+  image: boolean
+  page: { pdf: string; page: number } | null
+  raw: string
+  corrected: Corrected | null
+  utterances: Utterance[]
+}
+export type ReaderData = { id: number; title: string; kind: 'video' | 'audio'; has_media: boolean; slides: ReaderSlide[] }
+
 export type Role = 'video' | 'audio' | 'slides' | 'textbook' | 'exam' | 'assignment' | 'notes' | 'code' | 'other'
 export type Classified = { path: string; role: Role; size: number; pages: number | null; exists: boolean }
 

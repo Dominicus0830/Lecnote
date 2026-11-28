@@ -3,7 +3,7 @@
 use lecnote_client::{Daemon, Method};
 use serde_json::Value;
 use std::path::PathBuf;
-use tauri::{State, ipc::Channel};
+use tauri::{Manager, State, ipc::Channel};
 
 struct D(Daemon);
 
@@ -47,11 +47,49 @@ async fn watch_job(d: State<'_, D>, job: i64, on_event: Channel<Value>) -> Resul
     Ok(())
 }
 
+/// 웹뷰의 <img>/<video>는 헤더를 못 붙이므로 `http://lecnote.localhost/<daemon 경로>`를 여기서 받아 토큰을 붙여 전달한다.
+/// 영상은 Range로 받는다. 끝이 열린 Range("bytes=N-")나 Range 없는 영상 요청은 4MB로 잘라 메모리에 파일 전체를 올리지 않는다.
+async fn proxy(d: &Daemon, req: tauri::http::Request<Vec<u8>>) -> Result<tauri::http::Response<Vec<u8>>, String> {
+    const CHUNK: u64 = 4 << 20;
+    let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_string();
+    let range = match req.headers().get("range").and_then(|v| v.to_str().ok()) {
+        Some(r) => match r.strip_prefix("bytes=").and_then(|x| x.strip_suffix('-')).and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) => Some(format!("bytes={n}-{}", n + CHUNK - 1)),
+            None => Some(r.to_string()),
+        },
+        None if path.ends_with("/media") => Some(format!("bytes=0-{}", CHUNK - 1)),
+        None => None,
+    };
+    let (base, tok) = d.ensure().await?;
+    let mut rq = d.http.get(format!("{base}{path}")).bearer_auth(tok);
+    if let Some(r) = range {
+        rq = rq.header("range", r);
+    }
+    let r = rq.send().await.map_err(|e| e.to_string())?;
+    let mut out = tauri::http::Response::builder().status(r.status().as_u16());
+    for h in ["content-type", "content-range", "accept-ranges", "content-length"] {
+        if let Some(v) = r.headers().get(h) {
+            out = out.header(h, v.as_bytes());
+        }
+    }
+    let body = r.bytes().await.map_err(|e| e.to_string())?;
+    out.body(body.to_vec()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(D(Daemon::new(daemon_exe())))
+        .register_asynchronous_uri_scheme_protocol("lecnote", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let res = proxy(&app.state::<D>().0, req).await.unwrap_or_else(|e| {
+                    tauri::http::Response::builder().status(502).body(e.into_bytes()).expect("502 응답")
+                });
+                responder.respond(res);
+            });
+        })
         .invoke_handler(tauri::generate_handler![api, watch_job])
         .run(tauri::generate_context!())
         .expect("tauri 실행 실패");

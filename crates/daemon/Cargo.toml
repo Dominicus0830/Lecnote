@@ -18,3 +18,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # API 인증 토큰 (OS 난수)
 getrandom = "0.4"
+# 영상 파일 Range 응답 (리더에서 시점 이동)
+tower-http = { version = "0.6", features = ["fs"] }
+tower = { version = "0.5", features = ["util"] }

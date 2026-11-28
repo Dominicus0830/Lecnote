@@ -153,10 +153,28 @@ pub struct SlideView {
     pub image: Option<String>,
     pub page: Option<(String, i64)>,
     pub text: Option<String>,
-    /// (원문, 단어 json) 발화 순서대로
-    pub utterances: Vec<(String, String)>,
-    /// (교정본, 제목, 버전)
-    pub corrected: Option<(String, Option<String>, i64)>,
+    /// 발화 순서대로
+    pub utterances: Vec<Utt>,
+    /// 최신 교정본
+    pub corrected: Option<Corrected>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Utt {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub raw: String,
+    /// 단어별 확률 json (stt::Word 배열)
+    pub words_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Corrected {
+    pub text: String,
+    pub title: Option<String>,
+    pub version: i64,
+    pub summary: Option<String>,
+    pub notes: Option<String>,
 }
 
 impl Store {
@@ -211,6 +229,11 @@ impl Store {
         )?;
         st.query_map([], |r| Ok(SubjectInfo { id: r.get(0)?, name: r.get(1)?, lectures: r.get(2)?, created_at: r.get(3)? }))?
             .collect()
+    }
+
+    /// (미디어 경로, 제목, 종류)
+    pub fn lecture_media(&self, id: i64) -> rusqlite::Result<Option<(String, String, String)>> {
+        self.conn.query_row("SELECT media_path, title, kind FROM lectures WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()
     }
 
     pub fn subject_name(&self, id: i64) -> rusqlite::Result<Option<String>> {
@@ -368,15 +391,21 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         let mut us = self.conn.prepare(
-            "SELECT raw_text, words_json FROM segments WHERE lecture_id = ?1 AND slide_idx = ?2 ORDER BY idx",
+            "SELECT start_ms, end_ms, raw_text, words_json FROM segments WHERE lecture_id = ?1 AND slide_idx = ?2 ORDER BY idx",
         )?;
         let mut cs = self.conn.prepare(
-            "SELECT text, title, version FROM corrections WHERE lecture_id = ?1 AND slide_idx = ?2
+            "SELECT text, title, version, summary, notes FROM corrections WHERE lecture_id = ?1 AND slide_idx = ?2
              ORDER BY version DESC LIMIT 1",
         )?;
         for v in &mut out {
-            v.utterances = us.query_map(params![lecture, v.no - 1], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-            v.corrected = cs.query_row(params![lecture, v.no - 1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            v.utterances = us
+                .query_map(params![lecture, v.no - 1], |r| Ok(Utt { start_ms: r.get(0)?, end_ms: r.get(1)?, raw: r.get(2)?, words_json: r.get(3)? }))?
+                .collect::<Result<_, _>>()?;
+            v.corrected = cs
+                .query_row(params![lecture, v.no - 1], |r| {
+                    Ok(Corrected { text: r.get(0)?, title: r.get(1)?, version: r.get(2)?, summary: r.get(3)?, notes: r.get(4)? })
+                })
+                .optional()?;
         }
         Ok(out)
     }
@@ -457,8 +486,9 @@ mod tests {
         assert_eq!(s.add_correction(id, 2, "claude", "나 다 v2", "[]", None, Some("제목"), None).unwrap(), 2);
         let v = s.slides(id, 2, 2).unwrap();
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].utterances.iter().map(|u| u.0.as_str()).collect::<Vec<_>>(), ["나", "다"]);
-        assert_eq!(v[0].corrected, Some(("나 다 v2".into(), Some("제목".into()), 2)));
+        assert_eq!(v[0].utterances.iter().map(|u| u.raw.as_str()).collect::<Vec<_>>(), ["나", "다"]);
+        let c = v[0].corrected.as_ref().unwrap();
+        assert_eq!((c.text.as_str(), c.title.as_deref(), c.version), ("나 다 v2", Some("제목"), 2));
         assert_eq!(v[0].page, Some(("a.pdf".into(), 3)));
         let l = &s.list_lectures().unwrap()[0];
         assert_eq!((l.slides, l.corrected), (2, 1));

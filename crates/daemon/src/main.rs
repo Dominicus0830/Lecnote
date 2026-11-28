@@ -77,6 +77,8 @@ async fn main() {
         .route("/lectures", get(api::lectures))
         .route("/lectures/{id}", get(lecture_summary))
         .route("/lectures/{id}/outline", get(api::outline))
+        .route("/lectures/{id}/reader", get(api::reader))
+        .route("/lectures/{id}/media", get(api::media))
         .route("/lectures/{id}/slides", get(api::slides))
         .route("/lectures/{id}/slides/{no}/image", get(api::slide_image))
         .route("/lectures/{id}/slides/{no}/correction", post(api::save_correction))
