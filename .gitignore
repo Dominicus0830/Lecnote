@@ -1,4 +1,6 @@
 /target
 /models
 /samples
+/videos
+/bench
 *.bin

@@ -21,4 +21,8 @@
   - 창 120s: 30s는 맥락이 끊기고, 300s는 aligner 비례 분배와 512토큰 잘림에 걸린다.
   - 단어 p는 토큰 배열을 저장해서 계산한다. 기본은 min이고, M14에서 min과 mean 중 고른다.
   - qwen hotwords는 프롬프트 주입이다. 동률이면 바꾸지 않는다.
+- M1 실측 (2026-11-28, Lecture_05 10:00~20:00, large-v3 f16, beam 5, flash attn):
+  - 로드 3.15s, 인식 201~203s, 1분당 20.1~20.3s → 1시간 약 20분. GPU compute 82~97%라 GPU 병목.
+  - **GPU VRAM은 8GB** (8144MiB). 16GB가 아님. 모델 2개를 동시에 띄우는 설계는 VRAM 예산을 확인해야 한다.
+  - 기준선 전문은 bench/large-v3_600-1200.txt (gitignore). 오인식 예: "dividend"가 "divided"로 나옴.
 - `target-cpu=native`는 `.cargo/config.toml` rustflags로 (Cargo profile에 해당 키 없음).

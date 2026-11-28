@@ -1,5 +1,5 @@
 // M1 벤치: 미디어 파일을 ffmpeg pipe로 디코딩해 인식하고 1분당 처리 시간을 출력
-// 실행: cargo run -p lecnote-stt --release --example bench -- <model.bin> <media>
+// 실행: cargo run -p lecnote-stt --release --example bench -- <model.bin> <media> [시작초 길이초]
 
 use std::{path::Path, process::{Command, Stdio}, time::Instant};
 
@@ -13,8 +13,13 @@ fn main() {
 
     let t = Instant::now();
     // wav 파일을 만들지 않고 stdout pipe로 PCM만 받는다.
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i", media, "-f", "f32le", "-ar", "16000", "-ac", "1", "pipe:1"])
+    let mut ff = Command::new("ffmpeg");
+    ff.args(["-v", "error"]);
+    if let [_, _, _, ss, t, ..] = args.as_slice() {
+        ff.args(["-ss", ss, "-t", t]); // -i 앞의 -ss는 빠른 seek
+    }
+    let out = ff
+        .args(["-i", media, "-vn", "-f", "f32le", "-ar", "16000", "-ac", "1", "pipe:1"])
         .stdout(Stdio::piped())
         .output()
         .expect("ffmpeg 실행 실패");
@@ -34,7 +39,8 @@ fn main() {
     let secs = t.elapsed().as_secs_f64();
     eprintln!();
 
-    for s in segs.iter().take(10) {
+    // 전체 출력: 모델 A/B 비교와 정답 작성용 기준선
+    for s in &segs {
         println!("[{:>7} - {:>7}] {}", s.start_ms, s.end_ms, s.text);
     }
     eprintln!(
