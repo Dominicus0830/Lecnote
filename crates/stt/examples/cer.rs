@@ -5,6 +5,7 @@ fn body(path: &str) -> String {
     std::fs::read_to_string(path)
         .expect("파일 읽기 실패")
         .lines()
+        .filter(|l| !l.trim_start().starts_with('#')) // 정답지의 안내 주석
         .map(|l| l.split_once(']').map_or(l, |(_, t)| t)) // "[  0 - 9040] 본문"
         .collect::<Vec<_>>()
         .join(" ")
