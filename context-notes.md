@@ -225,3 +225,11 @@
 - 시험 범위는 회차 id 목록(JSON) + SQLite json_each. 범위 카드 몰아 복습은 FSRS 평가를 그대로 남김(일찍 본 복습으로 계산됨). 몰아 복습 세션은 "다시"가 아니면 그 카드를 이번 세션에서 뺀다(클라이언트 집합).
 - PDF는 별도 라이브러리 없이 WebView 인쇄 → PDF로 저장. 앱이 h-dvh·스크롤 칸 구조라 print CSS에서 높이·overflow를 풀어야 전체가 인쇄됨.
 - HTML 저장은 dialog save + Rust save_html(.html만 허용). 내보낸 파일은 Tailwind 없이 보이도록 인라인 CSS.
+
+## M16 Canvas (2026-11-29)
+- 호출은 daemon만(웹뷰 CSP·토큰 노출 없음). 모두 GET. 토큰: keyring 3 windows-native, 서비스 lecnote / canvas-token. 연결 해제 = 로컬 삭제만(Canvas 쪽 폐기는 사용자, API로 지우려면 토큰 id가 필요).
+- TLS: reqwest native-tls(SChannel). 기본 rustls(aws-lc-rs)는 C 빌드가 무거워 피함.
+- 토큰 유출 방지: 주소는 https://호스트만, Link 헤더 next는 같은 출처일 때만 따라감, 파일 받기는 같은 출처일 때만 토큰(다른 저장소로 넘어가는 리디렉트는 reqwest가 인증 헤더를 뺌).
+- 공지는 start_date=2000-01-01로 전체(기본은 최근 14일뿐). 파일 목록은 학생에게 막힌 과목이 있어 종류별로 따로 실패 허용.
+- 시험 범위 찾기: Claude가 get_canvas → list_lectures → add_exam. 사용자가 시험 대비에서 고칠 수 있음. MCP 응답에 Canvas 주소·파일 URL을 넣지 않음.
+- 과목 가져오기는 같은 이름의 과목이 있으면 그 과목에 연결(중복 생성 방지).

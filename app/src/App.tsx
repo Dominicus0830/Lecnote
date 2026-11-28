@@ -1,11 +1,12 @@
 // 앱 셸: 왼쪽 과목 목록 + 오른쪽 화면 (과목 → 홈/회차/카드, 회차 → 처리 중 또는 노트 리더, 학습 대화, 카드 복습, 퀴즈 풀이, 노트). 아직 없는 화면은 메뉴에도 안 보인다 (P7)
 import { useEffect, useState } from 'react'
-import { Library } from 'lucide-react'
+import { Library, School } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, type Chat as ChatT, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { Chat } from '@/screens/Chat'
 import { Processing } from '@/screens/Processing'
 import { Reader } from '@/screens/Reader'
+import { CanvasSettings } from '@/screens/CanvasSettings'
 import { NoteView } from '@/screens/Notes'
 import { QuizRun } from '@/screens/QuizRun'
 import type { QuizSource } from '@/screens/Quizzes'
@@ -38,6 +39,8 @@ export default function App() {
   const [review, setReview] = useState<boolean | { id: number; title: string }>(false)
   const [quiz, setQuiz] = useState<QuizSource | null>(null)
   const [note, setNote] = useState<number | null>(null)
+  /** 아이콘 줄의 Canvas 연결 화면 */
+  const [canvasPage, setCanvasPage] = useState(false)
   /** 과목 패널 펼침 (앱을 다시 열어도 기억) */
   const [panel, setPanel] = useState(() => localStorage.getItem(PANEL) !== 'closed')
   const setPanelOpen = (o: boolean) => {
@@ -71,6 +74,7 @@ export default function App() {
   }, [busy])
 
   const select = (s: Sel) => {
+    setCanvasPage(false)
     setSel(s)
     setJob(null)
     setChat(null)
@@ -120,31 +124,44 @@ export default function App() {
   // 리더·대화·복습·퀴즈·노트는 읽기에 집중: 과목 패널을 접어 본문 폭을 확보한다
   const full = !!job?.read || chat != null || review || !!quiz || note != null
   /** 아이콘 줄의 "과목": 전체 화면이면 과목 화면으로 돌아가며 패널을 열고, 아니면 패널을 접었다 편다 */
+  const closeFull = () => {
+    setJob(null)
+    setChat(null)
+    setReview(false)
+    setQuiz(null)
+    setNote(null)
+  }
   const onRail = () => {
-    if (full) {
-      setJob(null)
-      setChat(null)
-      setReview(false)
-      setQuiz(null)
-      setNote(null)
+    if (full || canvasPage) {
+      closeFull()
+      setCanvasPage(false)
       setPanelOpen(true)
     } else setPanelOpen(!panel)
   }
+  const rail = (on: boolean) =>
+    `flex w-12 flex-col items-center gap-1 rounded-md py-2 text-[11px] transition-colors ${on ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`
   return (
     <div className="flex h-dvh">
       {/* 아이콘 줄 (RustRover·Canvas 왼쪽 막대처럼). 지금은 과목 하나, Canvas 연결 등은 여기에 더한다 */}
       <nav aria-label="앱" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-surface py-3">
-        <button
-          aria-pressed={panel && !full}
-          aria-label="과목 목록"
-          className={`flex w-12 flex-col items-center gap-1 rounded-md py-2 text-[11px] transition-colors ${panel && !full ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`}
-          onClick={onRail}
-        >
+        <button aria-pressed={panel && !full && !canvasPage} aria-label="과목 목록" className={rail(panel && !full && !canvasPage)} onClick={onRail}>
           <Library className="size-5" strokeWidth={1.75} />
           과목
         </button>
+        <button
+          aria-pressed={canvasPage}
+          aria-label="Canvas 연결"
+          className={rail(canvasPage)}
+          onClick={() => {
+            closeFull()
+            setCanvasPage(!canvasPage)
+          }}
+        >
+          <School className="size-5" strokeWidth={1.75} />
+          Canvas
+        </button>
       </nav>
-      {panel && !full && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
+      {panel && !full && !canvasPage && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (
@@ -163,7 +180,9 @@ export default function App() {
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-auto">
-          {note != null && subject ? (
+          {canvasPage ? (
+            <CanvasSettings subjects={subjects} onImported={load} />
+          ) : note != null && subject ? (
             <NoteView key={note} id={note} subjectName={subject.name} onBack={() => setNote(null)} />
           ) : quiz && subject ? (
             <QuizRun key={JSON.stringify(quiz)} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />

@@ -187,6 +187,18 @@ struct SaveNote {
     exam_id: Option<i64>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct AddExam {
+    /// 시험 이름 (예: "중간고사", "퀴즈 2")
+    name: String,
+    /// YYYY-MM-DD (모르면 생략)
+    date: Option<String>,
+    /// 범위 회차 id 목록
+    #[serde(default)]
+    lecture_ids: Vec<i64>,
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct OptSubject {
     /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
     subject: Option<String>,
@@ -260,6 +272,13 @@ impl Lecnote {
         };
         self.check_subject(&subject).await?;
         Ok(subject)
+    }
+
+    /// 범위 과목의 id (daemon API가 id를 받는 곳에서)
+    async fn subject_id(&self, arg: Option<String>) -> Result<i64, String> {
+        let name = self.target_subject(arg).await?;
+        let subjects: Vec<Value> = self.call(Method::GET, "/subjects", None).await?.json().await.map_err(|e| e.to_string())?;
+        subjects.iter().find(|s| s["name"].as_str() == Some(&name)).and_then(|s| s["id"].as_i64()).ok_or_else(|| "과목이 없습니다".into())
     }
 
     async fn check_subject(&self, subject: &str) -> Result<(), String> {
@@ -428,6 +447,55 @@ impl Lecnote {
         }
         let body = json!({ "subject": subject, "lecture_id": a.lecture_id, "kind": a.kind, "title": a.title, "body": a.body, "author": "claude", "exam_id": a.exam_id });
         match self.call(Method::POST, "/notes", Some(body)).await {
+            Ok(r) => ok(r.text().await.unwrap_or_default()),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "Canvas(학교 e-campus)에서 가져온 과목 공지·과제/퀴즈 마감·강의계획서·파일 목록(동기화된 것). 시험·퀴즈 일정과 범위, 교수 공지를 찾을 때 쓴다. 날짜는 Canvas 원문(UTC ISO).")]
+    async fn get_canvas(&self, Parameters(a): Parameters<OptSubject>) -> R {
+        let id = match self.subject_id(a.subject).await {
+            Ok(i) => i,
+            Err(e) => return fail(e),
+        };
+        let items: Vec<Value> = match self.call(Method::GET, &format!("/subjects/{id}/canvas/items"), None).await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(e) => return fail(e),
+        };
+        if items.is_empty() {
+            return ok("Canvas 항목 없음 (과목이 Canvas와 연결되지 않았거나 아직 동기화하지 않음)");
+        }
+        let mut out = String::new();
+        for (kind, head) in [("syllabus", "## 강의계획서"), ("announcement", "## 공지"), ("assignment", "## 과제·퀴즈"), ("file", "## 파일")] {
+            let list: Vec<&Value> = items.iter().filter(|i| i["kind"] == kind).collect();
+            if list.is_empty() {
+                continue;
+            }
+            out += &format!("{head}\n");
+            for i in list {
+                let date = i["due_at"].as_str().map(|d| format!(" (마감 {d})")).or(i["at"].as_str().map(|d| format!(" ({d})"))).unwrap_or_default();
+                out += &format!("- {}{date}\n", i["title"].as_str().unwrap_or(""));
+                // 본문은 길면 자른다 (토큰 절약). 파일은 제목만
+                let body: String = i["body"].as_str().unwrap_or("").chars().take(if kind == "syllabus" { 6000 } else { 1500 }).collect();
+                if !body.is_empty() {
+                    out += &format!("  {}\n", body.replace('\n', "\n  "));
+                }
+            }
+        }
+        ok(out)
+    }
+
+    #[tool(description = "시험 등록(시험 대비 탭에 나타남). Canvas 공지·강의계획서에서 찾은 중간·기말·퀴즈를 넣는다. date는 YYYY-MM-DD(현지), lecture_ids는 list_lectures로 확인한 범위 회차 id. 이미 같은 이름의 시험이 있으면 만들지 말 것.")]
+    async fn add_exam(&self, Parameters(a): Parameters<AddExam>) -> R {
+        let id = match self.subject_id(a.subject).await {
+            Ok(i) => i,
+            Err(e) => return fail(e),
+        };
+        for l in &a.lecture_ids {
+            guard!(self.check(*l).await);
+        }
+        let body = json!({ "subject_id": id, "name": a.name, "date": a.date, "lectures": a.lecture_ids });
+        match self.call(Method::POST, "/exams", Some(body)).await {
             Ok(r) => ok(r.text().await.unwrap_or_default()),
             Err(e) => fail(e),
         }

@@ -26,7 +26,7 @@ export function SubjectNameForm({
     try {
       const r = await postJson<{ id: number; name: string }>('/subjects', { name })
       setName('')
-      onCreated({ ...r, lectures: 0, cards: 0, due: 0, new_per_day: null, reviews_per_day: null, created_at: '' })
+      onCreated({ ...r, lectures: 0, cards: 0, due: 0, new_per_day: null, reviews_per_day: null, canvas_course: null, canvas_synced: null, created_at: '' })
     } catch (e) {
       setError(errText(e))
     }

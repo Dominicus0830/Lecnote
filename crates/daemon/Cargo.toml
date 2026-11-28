@@ -21,3 +21,7 @@ getrandom = "0.4"
 # 영상 파일 Range 응답 (리더에서 시점 이동)
 tower-http = { version = "0.6", features = ["fs"] }
 tower = { version = "0.5", features = ["util"] }
+# Canvas(학교 e-campus) API 호출. Windows 기본 TLS(SChannel) — rustls(aws-lc) C 빌드를 피한다
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+# Canvas 액세스 토큰은 Windows 자격 증명 관리자에만 (파일·DB·로그 금지)
+keyring = { version = "3", features = ["windows-native"] }

@@ -207,3 +207,11 @@
 - [x] 노트 내보내기: HTML로 저장(그린 본문 + 인라인 CSS, Tauri 저장 창 + save_html 명령 .html만), PDF로 인쇄(print CSS로 본문만) (테스트)
 - [x] E2E: 중간고사(01회차) 학습 자료 100초, 웹 검색 출처 3개·8개 절, 몰아 복습·범위 문항 화면 확인
 - [ ] 모의고사 만들기 실제 실행, HTML 저장·PDF 인쇄는 Tauri 창에서 확인 필요
+
+## M16 Canvas 연동 (2026-11-29, 읽기 전용)
+- [x] daemon canvas.rs: 토큰은 keyring(Windows 자격 증명 관리자)에만, 주소·사용자 이름은 canvas.json. https://호스트만, 다음 페이지 링크·파일 받기에서 다른 호스트에는 토큰을 붙이지 않음 (테스트)
+- [x] /canvas/status·connect(users/self 확인)·disconnect·courses(수강 과목)·import(과목 만들기·연결), /subjects/{id}/canvas 연결·sync(공지·과제/퀴즈·파일·강의계획서)·items·파일 받기(<home>/canvas/<과목>)
+- [x] core: subjects.canvas_course·canvas_synced, canvas_items(동기화 때 통째로 바꾸되 받은 파일 경로 유지) (테스트), HTML→글자 (테스트)
+- [x] MCP get_canvas(공지·과제·강의계획서·파일 제목, 주소·토큰 없음), add_exam(시험 등록), 안내문
+- [x] app: 아이콘 줄 Canvas → 연결 화면(토큰 입력·연결 해제·수강 과목 가져오기), 과목 메뉴 Canvas(동기화·할 일·공지·파일 받기·강의계획서·시험 일정·범위 찾기)
+- [ ] 사용자 토큰으로 실제 연결·동기화·시험 찾기 확인 (학생 토큰 발급 가능 여부, 파일 목록 403 여부)

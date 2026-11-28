@@ -11,6 +11,7 @@ import { del, errText, isTauri, patchJson, type Chat, type Lecture, type Subject
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
 import { Cards } from './Cards'
+import { CanvasTab } from './CanvasTab'
 import { Exams } from './Exams'
 import { Notes } from './Notes'
 import { Progress as ProgressTab } from './Progress'
@@ -89,14 +90,16 @@ type Props = {
   onNote: (id: number) => void
 }
 
-export type Tab = 'home' | 'sessions' | 'cards' | 'quiz' | 'notes' | 'exams' | 'progress'
-const TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz', 'notes', 'exams', 'progress']
+export type Tab = 'home' | 'sessions' | 'cards' | 'quiz' | 'notes' | 'exams' | 'progress' | 'canvas'
+const BASE_TABS: Tab[] = ['home', 'sessions', 'cards', 'quiz', 'notes', 'exams', 'progress']
 const NAV = 'lecnote.subjectNav'
-const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도' }
+const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도', canvas: 'Canvas' }
 
 export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onExamReview, onQuiz, onNote }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
-  const tab: Tab = subject ? tab0 : 'sessions'
+  // Canvas 메뉴는 Canvas 과목과 연결된 과목에만
+  const TABS: Tab[] = subject?.canvas_course != null ? [...BASE_TABS, 'canvas'] : BASE_TABS
+  const tab: Tab = subject ? (TABS.includes(tab0) ? tab0 : 'home') : 'sessions'
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<[SortKey, 1 | -1]>(['no', -1])
   const [adding, setAdding] = useState(false)
@@ -301,6 +304,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {subject && tab === 'exams' && (
         <div role="tabpanel" id="panel-exams" aria-labelledby="tab-exams">
           <Exams subjectId={subject.id} lectures={lectures} onReview={onExamReview} onQuiz={onQuiz} onNote={onNote} />
+        </div>
+      )}
+
+      {subject && tab === 'canvas' && (
+        <div role="tabpanel" id="panel-canvas" aria-labelledby="tab-canvas">
+          <CanvasTab subject={subject} onChanged={onChanged} onOpenChat={onOpenChat} />
         </div>
       )}
 

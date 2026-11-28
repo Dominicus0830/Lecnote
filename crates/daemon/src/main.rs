@@ -1,6 +1,7 @@
 // lecnote daemon: 127.0.0.1 로컬 HTTP API(랜덤 토큰 인증), 작업 큐(GPU 작업 1개씩), SSE 진행률
 
 mod api;
+mod canvas;
 mod cards;
 mod chat;
 mod exams;
@@ -116,6 +117,15 @@ async fn main() {
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .route("/subjects/{id}/limits", patch(api::set_limits))
+        .route("/canvas/status", get(canvas::status))
+        .route("/canvas/connect", post(canvas::connect))
+        .route("/canvas/disconnect", post(canvas::disconnect))
+        .route("/canvas/courses", get(canvas::courses))
+        .route("/canvas/import", post(canvas::import))
+        .route("/subjects/{id}/canvas", patch(canvas::link))
+        .route("/subjects/{id}/canvas/sync", post(canvas::sync))
+        .route("/subjects/{id}/canvas/items", get(canvas::items))
+        .route("/subjects/{id}/canvas/files/{file}/download", post(canvas::download))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 

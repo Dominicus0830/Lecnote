@@ -110,6 +110,11 @@ CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY, quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
   kind TEXT NOT NULL, level TEXT, stem TEXT NOT NULL, choices TEXT, answer TEXT NOT NULL, explanation TEXT NOT NULL,
   lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, slide_no INTEGER, concept TEXT);
+-- Canvas에서 가져온 것: 공지(announcement)·과제/퀴즈(assignment)·파일(file)·강의계획서(syllabus). 본문은 HTML을 글자로 바꾼 것
+CREATE TABLE IF NOT EXISTS canvas_items (
+  subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, kind TEXT NOT NULL, canvas_id INTEGER NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', at TEXT, due_at TEXT, url TEXT, size INTEGER, local_path TEXT,
+  PRIMARY KEY (subject_id, kind, canvas_id));
 -- 시험(중간·기말·퀴즈): 범위 = 회차 id 목록(JSON). 범위 학습 자료·카드·문항의 기준
 CREATE TABLE IF NOT EXISTS exams (
   id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
@@ -222,6 +227,9 @@ pub struct SubjectInfo {
     /// 하루 새 카드 / 하루 복습 한도. None = 제한 없음
     pub new_per_day: Option<i64>,
     pub reviews_per_day: Option<i64>,
+    /// 연결된 Canvas 과목 id, 마지막 동기화 시각(현지)
+    pub canvas_course: Option<i64>,
+    pub canvas_synced: Option<String>,
 }
 
 pub struct NewCard {
@@ -409,6 +417,25 @@ pub struct Progress {
     pub concepts: Vec<ConceptStat>,
 }
 
+/// Canvas에서 가져온 항목 하나 (공지·과제/퀴즈·파일·강의계획서)
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct CanvasItem {
+    pub kind: String,
+    pub canvas_id: i64,
+    pub title: String,
+    /// HTML을 글자로 바꾼 본문
+    pub body: String,
+    /// 게시·수정 시각 / 마감 (Canvas ISO 문자열 그대로)
+    pub at: Option<String>,
+    pub due_at: Option<String>,
+    /// 파일 받기 주소 (앱·MCP 응답에는 넣지 않는다)
+    #[serde(skip)]
+    pub url: Option<String>,
+    pub size: Option<i64>,
+    /// 받은 파일 경로
+    pub local_path: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Exam {
     pub id: i64,
@@ -514,7 +541,7 @@ impl Store {
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
             [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
-             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT"), ("subjects", "new_per_day", "INTEGER"), ("subjects", "reviews_per_day", "INTEGER"), ("chats", "web", "INTEGER NOT NULL DEFAULT 0"), ("notes", "exam_id", "INTEGER")]
+             ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT"), ("subjects", "new_per_day", "INTEGER"), ("subjects", "reviews_per_day", "INTEGER"), ("chats", "web", "INTEGER NOT NULL DEFAULT 0"), ("notes", "exam_id", "INTEGER"), ("subjects", "canvas_course", "INTEGER"), ("subjects", "canvas_synced", "TEXT")]
         {
             let has: bool = conn.query_row(
                 &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -553,7 +580,7 @@ impl Store {
     pub fn list_subjects(&self) -> rusqlite::Result<Vec<SubjectInfo>> {
         let mut st = self.conn.prepare(
             "SELECT s.id, s.name, (SELECT COUNT(*) FROM lectures l WHERE l.subject_id = s.id), s.created_at,
-               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id), s.new_per_day, s.reviews_per_day
+               (SELECT COUNT(*) FROM cards c WHERE c.subject_id = s.id), s.new_per_day, s.reviews_per_day, s.canvas_course, s.canvas_synced
              FROM subjects s ORDER BY s.id",
         )?;
         let mut list: Vec<SubjectInfo> = st
@@ -567,6 +594,8 @@ impl Store {
                     due: 0,
                     new_per_day: r.get(5)?,
                     reviews_per_day: r.get(6)?,
+                    canvas_course: r.get(7)?,
+                    canvas_synced: r.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -944,6 +973,63 @@ impl Store {
             .prepare("SELECT slide_no, body FROM slide_digests WHERE lecture_id = ?1")?
             .query_map([lecture], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
+    }
+
+    /// 과목에 Canvas 과목을 연결 (None = 연결 해제, 가져온 항목도 지운다)
+    pub fn set_canvas_course(&self, subject: i64, course: Option<i64>) -> rusqlite::Result<()> {
+        if course.is_none() {
+            self.conn.execute("DELETE FROM canvas_items WHERE subject_id = ?1", [subject])?;
+        }
+        self.conn.execute("UPDATE subjects SET canvas_course = ?2, canvas_synced = NULL WHERE id = ?1", params![subject, course]).map(|_| ())
+    }
+
+    /// 동기화 결과 저장: 그 종류의 항목을 통째로 바꾸되, 이미 받은 파일 경로는 남긴다
+    pub fn replace_canvas_items(&mut self, subject: i64, kind: &str, items: &[CanvasItem]) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        let kept: std::collections::HashMap<i64, String> = tx
+            .prepare("SELECT canvas_id, local_path FROM canvas_items WHERE subject_id = ?1 AND kind = ?2 AND local_path IS NOT NULL")?
+            .query_map(params![subject, kind], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute("DELETE FROM canvas_items WHERE subject_id = ?1 AND kind = ?2", params![subject, kind])?;
+        for i in items {
+            tx.execute(
+                "INSERT OR REPLACE INTO canvas_items (subject_id, kind, canvas_id, title, body, at, due_at, url, size, local_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![subject, kind, i.canvas_id, i.title, i.body, i.at, i.due_at, i.url, i.size, i.local_path.clone().or_else(|| kept.get(&i.canvas_id).cloned())],
+            )?;
+        }
+        tx.execute("UPDATE subjects SET canvas_synced = datetime('now', 'localtime') WHERE id = ?1", [subject])?;
+        tx.commit()
+    }
+
+    /// 과목의 Canvas 항목 (kind가 있으면 그 종류만). 공지·파일은 최근 먼저, 과제는 마감 가까운 순
+    pub fn canvas_items(&self, subject: i64, kind: Option<&str>) -> rusqlite::Result<Vec<CanvasItem>> {
+        self.conn
+            .prepare(
+                "SELECT kind, canvas_id, title, body, at, due_at, url, size, local_path FROM canvas_items
+                 WHERE subject_id = ?1 AND (?2 IS NULL OR kind = ?2)
+                 ORDER BY kind, CASE WHEN kind = 'assignment' THEN COALESCE(due_at, '9999') END, at DESC, canvas_id DESC",
+            )?
+            .query_map(params![subject, kind], |r| {
+                Ok(CanvasItem {
+                    kind: r.get(0)?,
+                    canvas_id: r.get(1)?,
+                    title: r.get(2)?,
+                    body: r.get(3)?,
+                    at: r.get(4)?,
+                    due_at: r.get(5)?,
+                    url: r.get(6)?,
+                    size: r.get(7)?,
+                    local_path: r.get(8)?,
+                })
+            })?
+            .collect()
+    }
+
+    pub fn set_canvas_file_path(&self, subject: i64, canvas_id: i64, path: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute("UPDATE canvas_items SET local_path = ?3 WHERE subject_id = ?1 AND kind = 'file' AND canvas_id = ?2", params![subject, canvas_id, path])
+            .map(|_| ())
     }
 
     /// 노트를 시험 대비 자료로 묶는다
@@ -1624,6 +1710,35 @@ mod tests {
         assert_eq!(s.exam_cards(mid).unwrap().len(), 2, "범위를 바꾸면 카드도 바뀐다");
         s.delete_exam(mid).unwrap();
         assert_eq!(s.note(n).unwrap().unwrap().exam_id, None, "시험을 지워도 자료는 남는다");
+    }
+
+    #[test]
+    fn canvas_items_replace_keep_downloads() {
+        let mut s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("게임프로그래밍입문").unwrap();
+        s.set_canvas_course(subj, Some(99424)).unwrap();
+        let file = |id: i64, t: &str| CanvasItem {
+            kind: "file".into(),
+            canvas_id: id,
+            title: t.into(),
+            body: String::new(),
+            at: Some("2026-11-20T00:00:00Z".into()),
+            due_at: None,
+            url: Some("https://x/files/1".into()),
+            size: Some(10),
+            local_path: None,
+        };
+        s.replace_canvas_items(subj, "file", &[file(1, "1주차.pdf"), file(2, "2주차.pdf")]).unwrap();
+        s.set_canvas_file_path(subj, 1, "C:/lecnote/canvas/1주차.pdf").unwrap();
+        s.replace_canvas_items(subj, "file", &[file(1, "1주차.pdf"), file(3, "3주차.pdf")]).unwrap();
+        let items = s.canvas_items(subj, Some("file")).unwrap();
+        assert_eq!(items.len(), 2, "다시 동기화하면 없어진 파일은 빠진다");
+        assert_eq!(items.iter().find(|i| i.canvas_id == 1).unwrap().local_path.as_deref(), Some("C:/lecnote/canvas/1주차.pdf"), "받은 경로는 남는다");
+        let sub = &s.list_subjects().unwrap()[0];
+        assert_eq!(sub.canvas_course, Some(99424));
+        assert!(sub.canvas_synced.is_some());
+        s.set_canvas_course(subj, None).unwrap();
+        assert!(s.canvas_items(subj, None).unwrap().is_empty(), "연결을 끊으면 가져온 항목도 지운다");
     }
 
     #[test]

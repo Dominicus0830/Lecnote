@@ -50,6 +50,9 @@ export type Subject = {
   /** 하루 새 카드 / 하루 복습 한도. null = 제한 없음 */
   new_per_day: number | null
   reviews_per_day: number | null
+  /** 연결된 Canvas 과목 id, 마지막 동기화(현지 시각) */
+  canvas_course: number | null
+  canvas_synced: string | null
 }
 /** 시각은 유닉스 초. preview = 다시/어려움/알맞음/쉬움 다음 간격(초), 복습 목록에만 */
 export type Card = {
@@ -238,3 +241,17 @@ export type Note = {
 
 /** 시험: 범위 = 회차 id. cards·questions = 범위 안 수, guides = 이 시험의 학습 자료 수 */
 export type Exam = { id: number; subject_id: number; name: string; date: string | null; lectures: number[]; cards: number; questions: number; guides: number }
+
+/** Canvas에서 가져온 항목 (받기 주소는 오지 않음) */
+export type CanvasItem = {
+  kind: 'announcement' | 'assignment' | 'file' | 'syllabus'
+  canvas_id: number
+  title: string
+  body: string
+  at: string | null
+  due_at: string | null
+  size: number | null
+  local_path: string | null
+}
+export type CanvasStatus = { connected: boolean; base: string; user: string | null; default_base: string }
+export type CanvasCourse = { id: number; name: string; term: string | null; code: string | null }
