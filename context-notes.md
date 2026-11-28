@@ -194,3 +194,9 @@
 - 노트는 저장할 때마다 새 행(덮어쓰기 없음). 고치기는 대화에서 다시 만들고 옛것 삭제.
 - 굵게 + 한글 붙음(**…)**이다) 문제는 react-markdown(CommonMark) 규칙. 채팅에도 있던 것이라 이번 범위 밖, 의존성 추가는 사용자 확인 뒤.
 - 한글 굵게: remark-cjk-friendly 2.3.4(사용자 승인, 2026-11-29). [remarkGfm, remarkCjkFriendly] 순서(README 예시). GFM 취소선(~~) 보정은 별도 패키지라 안 넣음(쓸 일 거의 없음).
+- M13 unslop 반영 (2026-11-29):
+  - securityLevel strict는 click 콜백만 막고 click href 링크는 살린다(mermaid 12.4 flowDb.setLink에 보안 검사 없음) → 렌더러가 click·style 류 줄을 그리기 전에 빼고, 결과 SVG의 <a>도 벗긴다. 모든 Md(채팅·퀴즈·노트)가 같은 렌더러라 한 곳에서 막힘. 서버 검사는 노트 저장 때 같은 규칙으로 일찍 알려 주는 용도.
+  - Tauri CSP(현재 null)·창 이동 차단은 Tauri 창에서 확인해야 해서 보류. 지금 방어선은 위 두 단계.
+  - 관계 가리기: visibility:hidden은 "라벨이 있던 자리"가 안 보여 회상 과제가 안 됨 → color transparent + ::after "?" 그리고 클릭한 라벨만 .shown. 다시 가리면 .shown 모두 제거.
+  - 같은 id로 다시 그리면 mermaid가 화면의 이전 SVG를 지워 높이가 무너짐 → 그릴 때마다 id-seq.
+  - checklist.md·context-notes.md가 CRLF가 되어 sed의 `$` 앵커가 안 맞음 → 이 파일들은 Edit 도구나 cat >>로.
