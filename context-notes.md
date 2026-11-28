@@ -31,6 +31,10 @@
   - Qwen3-ASR-1.7B 26.9분 이상
   - turbo와 Qwen은 영어 전공 용어를 한글 음차로 적는다 (cin→c인, assignment→어사이먼트). 이 앱 도메인에 불리.
   - 정답이 없어서 CER은 "기준선과 다른 정도"일 뿐 정확도가 아니다.
+- 정답지 v1 (bench/reference_600-1200.txt, 사용자 교정 반영, 15:48까지만 표시 있음) 기준 결과:
+  - large-v3 beam5 CER 4.40%, 용어 99% / greedy 11.90%, 82% / turbo-q8 b5 24.25%, 10% / turbo-q8 greedy 15.17%, 68% / qwen 120s 27.74%, 22%
+  - 주의: 정답지가 beam5 초안에서 출발해서 beam5에 유리하다. 15:48 이후 미검토 구간에 의심 오인식이 남아 있다.
+  - beam5에도 반복 환각이 있었다 (15:43~15:47 같은 문장 4번). 앞서 "beam5 반복 0건"이라고 보고한 건 측정 없이 한 말이라 틀렸음.
 - Q0 No-go. 스파이크 코드에 창 절단 무한 루프 버그가 있었음 (look == win일 때 start에 머묾). 1시간 낭비. 수정 + 테스트 추가.
   외부 프로세스 벤치는 항상 타임아웃을 건다.
 - crispasr 빌드: vcvars64 필요, 런타임 DLL 6개 (crispasr, whisper, ggml, ggml-base, ggml-cpu, ggml-vulkan).
