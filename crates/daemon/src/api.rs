@@ -121,7 +121,14 @@ pub async fn slides(State(app): State<App>, Path(id): Path<i64>, Query(r): Query
 pub async fn reader(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
     let s = app.store.lock().unwrap();
     let (media, title, kind) = s.lecture_media(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "회차 없음".into()))?;
-    let v = s.slides(id, 1, i64::MAX / 2).map_err(ise)?;
+    let mut v = s.slides(id, 1, i64::MAX / 2).map_err(ise)?;
+    // ponytail: 슬라이드 없는 회차(음성 전용)는 전사문 전체를 한 구간으로. 구간 나누기는 M13
+    if v.is_empty() {
+        let utterances = s.segments(id).map_err(ise)?;
+        if let Some(end) = utterances.last().map(|u| u.end_ms as f64 / 1000.0) {
+            v.push(SlideView { no: 1, start_s: 0.0, end_s: end, image: None, page: None, text: None, utterances, corrected: None });
+        }
+    }
     drop(s);
     let slides: Vec<Value> = v
         .iter()

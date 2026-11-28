@@ -1,13 +1,24 @@
 // 왼쪽 과목 목록: 과목 고르기, 새 과목 만들기(이름 입력 → Enter), 과목 없는 회차 묶음
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { errText, postJson, type Subject } from '@/lib/api'
 
 export type Sel = number | 'none'
 
-/** 과목 이름 입력 한 줄. Enter = 만들기, Esc = 취소. 사이드바와 빈 화면이 같이 쓴다 */
-export function SubjectNameForm({ onCreated, onCancel, autoFocus }: { onCreated: (s: Subject) => void; onCancel?: () => void; autoFocus?: boolean }) {
+/** 과목 이름 입력 한 줄. Enter = 만들기, Esc = 취소. 사이드바(안내 한 줄)와 빈 화면(버튼)이 같이 쓴다 */
+export function SubjectNameForm({
+  onCreated,
+  onCancel,
+  autoFocus,
+  withButton,
+}: {
+  onCreated: (s: Subject) => void
+  onCancel?: () => void
+  autoFocus?: boolean
+  withButton?: boolean
+}) {
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const submit = async () => {
@@ -20,23 +31,40 @@ export function SubjectNameForm({ onCreated, onCancel, autoFocus }: { onCreated:
       setError(errText(e))
     }
   }
+  const input = (
+    <Input
+      autoFocus={autoFocus}
+      value={name}
+      aria-label="새 과목 이름"
+      placeholder="과목 이름"
+      onChange={(e) => {
+        setName(e.target.value)
+        setError(null)
+      }}
+      onKeyDown={(e) => {
+        // 한글 조합 중 Enter는 글자 확정용이라 무시
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter') submit()
+        else if (e.key === 'Escape') onCancel?.()
+      }}
+      onBlur={() => !withButton && !name.trim() && onCancel?.()}
+    />
+  )
   return (
     <div className="flex flex-col gap-1">
-      <Input
-        autoFocus={autoFocus}
-        value={name}
-        aria-label="새 과목 이름"
-        placeholder="과목 이름"
-        onChange={(e) => {
-          setName(e.target.value)
-          setError(null)
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') submit()
-          else if (e.key === 'Escape') onCancel?.()
-        }}
-        onBlur={() => !name.trim() && onCancel?.()}
-      />
+      {withButton ? (
+        <div className="flex gap-2">
+          {input}
+          <Button onClick={submit}>과목 만들기</Button>
+        </div>
+      ) : (
+        <>
+          {input}
+          <p className="text-xs text-muted-foreground">
+            <kbd>Enter</kbd> 만들기 · <kbd>Esc</kbd> 취소
+          </p>
+        </>
+      )}
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
   )
@@ -47,10 +75,10 @@ type Props = { subjects: Subject[]; unassigned: number; sel: Sel | null; onSelec
 export function Sidebar({ subjects, unassigned, sel, onSelect, onCreated }: Props) {
   const [adding, setAdding] = useState(false)
   const item = (on: boolean) =>
-    `flex h-8 w-full items-center gap-2 rounded-md px-2 text-left transition-colors ${on ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`
+    `flex h-7 w-full items-center gap-2 rounded-md px-2 text-left transition-colors ${on ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`
 
   return (
-    <nav aria-label="과목" className="flex w-56 shrink-0 flex-col gap-0.5 border-r bg-surface p-2">
+    <nav aria-label="과목" className="flex w-56 shrink-0 flex-col gap-1 border-r bg-surface p-3">
       <h2 className="px-2 pt-1 pb-1 text-xs text-muted-foreground">과목</h2>
       {subjects.map((s) => (
         <button key={s.id} className={item(sel === s.id)} aria-current={sel === s.id ? 'page' : undefined} onClick={() => onSelect(s.id)}>
@@ -65,7 +93,7 @@ export function Sidebar({ subjects, unassigned, sel, onSelect, onCreated }: Prop
         </button>
       )}
       {adding ? (
-        <div className="px-0.5 pt-1">
+        <div className="pt-1">
           <SubjectNameForm
             autoFocus
             onCancel={() => setAdding(false)}

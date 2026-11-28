@@ -74,6 +74,8 @@
 }
 
 :root {
+  /* 스크롤바·폼 기본 색도 테마를 따르게 */
+  color-scheme: light;
   --radius: 6px;
   --background: #ffffff;
   --ln-surface: #fafafa;
@@ -101,6 +103,7 @@
 
 /* 다크는 라이트를 뒤집지 않고 값을 따로 정한다 (B: NEW) */
 .dark {
+  color-scheme: dark;
   --background: #111113;
   --ln-surface: #18181b;
   --muted: #27272a;

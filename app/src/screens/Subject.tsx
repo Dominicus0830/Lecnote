@@ -11,12 +11,12 @@ import { del, errText, isTauri, patchJson, type Lecture, type Subject as Subject
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
 
-type SortKey = 'no' | 'title' | 'duration'
+type SortKey = 'no' | 'title' | 'duration' | 'date'
 
 function Status({ l }: { l: Lecture }) {
   if (l.status === 'error') return <span className="text-destructive">실패</span>
   if (l.status === 'processing' || l.status === 'new') return <span className="text-foreground">처리 중</span>
-  return <span className="text-muted-foreground">완료</span>
+  return <span className="text-muted-foreground">처리 완료</span>
 }
 
 /** "30/42" + 48px 막대. 슬라이드가 없으면(음성 전용) 표시 없음 */
@@ -128,13 +128,13 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
     .filter((l) => q === '' || l.title.toLowerCase().includes(q.toLowerCase()))
     .sort((a, b) => {
       const [k, dir] = sort
-      const v = k === 'title' ? a.title.localeCompare(b.title, 'ko') : k === 'duration' ? (a.duration_s ?? 0) - (b.duration_s ?? 0) : (a.no ?? 0) - (b.no ?? 0) || a.id - b.id
+      const v = k === 'title' ? a.title.localeCompare(b.title, 'ko') : k === 'duration' ? (a.duration_s ?? 0) - (b.duration_s ?? 0) : k === 'date' ? a.created_at.localeCompare(b.created_at) : (a.no ?? 0) - (b.no ?? 0) || a.id - b.id
       return v * dir
     })
   const onSort = (k: SortKey) => setSort(([k0, d]) => (k0 === k ? [k, d === 1 ? -1 : 1] : [k, k === 'title' ? 1 : -1]))
 
   return (
-    <div className="flex flex-col gap-4 p-6">
+    <div className="flex max-w-5xl flex-col gap-4 p-6">
       <div className="flex items-center gap-1">
         {renaming && subject ? (
           <Input
@@ -146,6 +146,7 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
               setError(null)
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
               if (e.key === 'Enter') rename()
               else if (e.key === 'Escape') setRenaming(false)
             }}
@@ -171,9 +172,6 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
             </IconAction>
           </>
         )}
-        <span className="ml-3 text-muted-foreground">
-          회차 <span className="font-mono text-xs">{lectures.length}</span>
-        </span>
         {subject && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -195,10 +193,7 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
         <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목 검색 (/)" className="w-64" />
       )}
       {subject && lectures.length === 0 && (
-        <div className="flex flex-col items-start gap-1 py-6">
-          <p>첫 회차를 추가하세요.</p>
-          <p className="text-muted-foreground">강의 영상이나 녹음 파일을 끌어다 놓으면 회차가 되고, 슬라이드별 노트로 나뉩니다.</p>
-        </div>
+        <p className="text-muted-foreground">회차가 없습니다. 강의 영상이나 녹음 파일을 끌어다 놓으세요.</p>
       )}
       {lectures.length > 0 && rows.length === 0 && <p className="text-muted-foreground">검색 결과가 없습니다.</p>}
 
@@ -218,7 +213,9 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
               </SortHead>
               <TableHead className="w-20">상태</TableHead>
               <TableHead className="w-28 text-right">교정</TableHead>
-              <TableHead className="w-24 text-right">추가한 날</TableHead>
+              <SortHead k="date" sort={sort} onSort={onSort} className="w-24 text-right">
+                추가한 날
+              </SortHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -273,9 +270,13 @@ export function Subject({ subject, lectures, onOpen, onChanged }: Props) {
               <DialogHeader>
                 <DialogTitle>{subject.name} 과목을 삭제할까요?</DialogTitle>
                 <DialogDescription>
-                  {lectures.length > 0
-                    ? `회차 ${lectures.length}개와 노트는 지워지지 않고 "과목 없음"으로 옮겨집니다.`
-                    : '이 과목에는 회차가 없습니다.'}
+                  {lectures.length > 0 ? (
+                    <>
+                      회차 <span className="font-mono">{lectures.length}</span>개와 노트는 지워지지 않고 "과목 없음"으로 옮겨집니다.
+                    </>
+                  ) : (
+                    '이 과목에는 회차가 없습니다.'
+                  )}
                 </DialogDescription>
               </DialogHeader>
               <DialogFooter>

@@ -231,6 +231,14 @@ impl Store {
             .collect()
     }
 
+    /// 회차의 발화 전부 (슬라이드 없는 음성 회차의 리더용)
+    pub fn segments(&self, lecture: i64) -> rusqlite::Result<Vec<Utt>> {
+        self.conn
+            .prepare("SELECT start_ms, end_ms, raw_text, words_json FROM segments WHERE lecture_id = ?1 ORDER BY idx")?
+            .query_map([lecture], |r| Ok(Utt { start_ms: r.get(0)?, end_ms: r.get(1)?, raw: r.get(2)?, words_json: r.get(3)? }))?
+            .collect()
+    }
+
     /// (미디어 경로, 제목, 종류)
     pub fn lecture_media(&self, id: i64) -> rusqlite::Result<Option<(String, String, String)>> {
         self.conn.query_row("SELECT media_path, title, kind FROM lectures WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()

@@ -5,40 +5,80 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { errText, fileUrl, getJson, type ReaderData, type ReaderSlide, type Utterance } from '@/lib/api'
-import { diffStats, diffWords } from '@/lib/diff'
+import { correctedTokens, diffStats, diffWords, rawTokens, type Tok } from '@/lib/diff'
 import { hms } from '@/lib/format'
 
 type Mode = 'corrected' | 'raw' | 'diff'
 const LOW_P = 0.5
+const UNDERLINE = 'underline decoration-lowconf decoration-dotted decoration-[1.5px] underline-offset-[3px]'
 
-/** 원문 한 발화: 클릭하면 그 시점으로, 재생 중이면 배경 표시, 저신뢰 단어는 점선 밑줄 + 확률 툴팁 */
-function UtteranceText({ u, current, onSeek }: { u: Utterance; current: boolean; onSeek: (s: number) => void }) {
-  const words = u.words.length ? u.words : [{ text: u.text, p: 1 }]
+/** 단어 하나. 저신뢰(원문 확률 < 0.5)거나 교정에서 확정 못 한 단어면 점선 밑줄 + 툴팁 */
+function Word({ t }: { t: Tok }) {
+  const low = t.p != null && t.p < LOW_P
+  if (!low && !t.unsure) return <>{t.s}</>
   return (
-    <span
-      className={`cursor-pointer rounded-sm transition-colors hover:bg-muted ${current ? 'bg-accent-soft' : ''}`}
-      onClick={() => onSeek(u.start_ms / 1000)}
-    >
-      {/* 단어 사이는 공백 (stt Segment::marked와 같은 결합) */}
-      {words.map((w, i) => [
-        i > 0 && ' ',
-        w.p < LOW_P ? (
-          <Tooltip key={i} delayDuration={300}>
-            <TooltipTrigger asChild>
-              <span tabIndex={0} className="underline decoration-lowconf decoration-dotted decoration-[1.5px] underline-offset-[3px]">
-                {w.text}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>
-              확률 <span className="font-mono">{w.p.toFixed(2)}</span>
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          <span key={i}>{w.text}</span>
-        ),
-      ])}{' '}
-    </span>
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>
+        <span className={UNDERLINE}>{t.s}</span>
+      </TooltipTrigger>
+      <TooltipContent>
+        {t.unsure ? '교정에서 확정하지 못한 단어' : '인식 확률 낮음'}
+        {low && (
+          <>
+            {' · 확률 '}
+            <span className="font-mono">{t.p!.toFixed(2)}</span>
+          </>
+        )}
+      </TooltipContent>
+    </Tooltip>
   )
+}
+
+/**
+ * 문단 → 같은 발화끼리 묶은 문장 단위. 문장은 버튼처럼 동작 (클릭·Enter → 그 시점으로),
+ * 지금 영상 시각의 문장은 배경 표시.
+ */
+function Note({ paras, utts, current, onSeek }: { paras: Tok[][]; utts: Utterance[]; current: number; onSeek: (s: number) => void }) {
+  return paras.map((p, pi) => {
+    const groups: Tok[][] = []
+    for (const t of p) {
+      const g = groups[groups.length - 1]
+      if (g && g[0].utt === t.utt) g.push(t)
+      else groups.push([t])
+    }
+    return (
+      <p key={pi} className="mb-4">
+        {groups.map((g, gi) => {
+          const u = utts[g[0].utt]
+          const seek = () => u && onSeek(u.start_ms / 1000)
+          return (
+            <span key={gi}>
+              <span
+                role="button"
+                tabIndex={0}
+                aria-label={u ? `${hms(u.start_ms / 1000)}로 이동` : undefined}
+                className={`cursor-pointer rounded-sm transition-colors hover:bg-muted ${g[0].utt === current ? 'bg-accent-soft' : ''}`}
+                onClick={seek}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    seek()
+                  }
+                }}
+              >
+                {g.map((t, i) => (
+                  <span key={i}>
+                    {i > 0 && ' '}
+                    <Word t={t} />
+                  </span>
+                ))}
+              </span>{' '}
+            </span>
+          )
+        })}
+      </p>
+    )
+  })
 }
 
 function Diff({ raw, corrected }: { raw: string; corrected: string }) {
@@ -46,7 +86,7 @@ function Diff({ raw, corrected }: { raw: string; corrected: string }) {
   const st = diffStats(parts)
   return (
     <>
-      <p className="mb-3 text-xs text-muted-foreground">
+      <p className="mb-4 text-xs text-muted-foreground">
         변경 <span className="font-mono">{st.changes}</span>
         {st.nums > 0 && (
           <>
@@ -59,17 +99,18 @@ function Diff({ raw, corrected }: { raw: string; corrected: string }) {
       </p>
       <p>
         {parts.map((p, i) => {
-          const cls =
-            p.t === 'same'
-              ? ''
-              : p.num
-                ? `bg-diff-num-bg text-diff-num-fg ${p.t === 'del' ? 'line-through' : ''}`
-                : p.t === 'del'
-                  ? 'text-muted-foreground line-through'
-                  : 'bg-muted'
+          const num = p.num ? 'bg-diff-num-bg text-diff-num-fg' : ''
+          const el =
+            p.t === 'same' ? (
+              p.s
+            ) : p.t === 'del' ? (
+              <del className={num || 'text-muted-foreground'}>{p.s}</del>
+            ) : (
+              <ins className={`no-underline ${num || 'bg-muted'}`}>{p.s}</ins>
+            )
           return (
             <span key={i}>
-              <span className={cls}>{p.s}</span>{' '}
+              {el}{' '}
             </span>
           )
         })}
@@ -78,27 +119,27 @@ function Diff({ raw, corrected }: { raw: string; corrected: string }) {
   )
 }
 
-/** 슬라이드 i가 덮는 시각이면 true (마지막 슬라이드는 끝 포함) */
+/** 슬라이드가 덮는 시각이면 true */
 const covers = (s: ReaderSlide, t: number) => t >= s.start_s && t < s.end_s
 
-type Props = { lecture: number; backLabel: string; onBack: () => void }
+type Props = { lecture: number; no: number | null; backLabel: string; onBack: () => void }
 
-export function Reader({ lecture, backLabel, onBack }: Props) {
+export function Reader({ lecture, no, backLabel, onBack }: Props) {
   const [data, setData] = useState<ReaderData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cur, setCur] = useState(0)
   const [mode, setMode] = useState<Mode>('corrected')
   const [q, setQ] = useState('')
   const [t, setT] = useState(0)
-  const [playing, setPlaying] = useState(false)
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLOListElement>(null)
 
-  useEffect(() => {
+  const load = () => {
     getJson<ReaderData>(`/lectures/${lecture}/reader`).then(setData, (e) => setError(errText(e)))
-  }, [lecture])
+  }
+  useEffect(load, [lecture]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const slides = data?.slides ?? []
   const slide = slides[cur] as ReaderSlide | undefined
@@ -107,46 +148,55 @@ export function Reader({ lecture, backLabel, onBack }: Props) {
     .filter(({ s }) => !q || (s.title + ' ' + (s.corrected?.text ?? s.raw)).toLowerCase().includes(q.toLowerCase()))
   // 교정본이 없으면 원문만 (교정본/차이 버튼도 없음)
   const m: Mode = slide?.corrected ? mode : 'raw'
+  const paras = useMemo(
+    () => (!slide ? [] : m === 'corrected' && slide.corrected ? correctedTokens(slide.utterances, slide.corrected.text) : [rawTokens(slide.utterances)]),
+    [slide, m],
+  )
+  const unsure = slide?.corrected ? (slide.corrected.text.match(/\[\?/g) ?? []).length : 0
 
   const go = (i: number, seek = true) => {
     const k = Math.max(0, Math.min(slides.length - 1, i))
     setCur(k)
     body.current?.scrollTo({ top: 0 })
-    listRef.current?.children[k]?.scrollIntoView({ block: 'nearest' })
+    listRef.current?.querySelector(`[data-i="${k}"]`)?.scrollIntoView({ block: 'nearest' })
     if (seek && media.current && slides[k] && !covers(slides[k], media.current.currentTime)) media.current.currentTime = slides[k].start_s
+  }
+  /** 검색 중이면 결과 안에서만 이전/다음 */
+  const step = (d: 1 | -1) => {
+    if (!q) return go(cur + d)
+    const at = shown.findIndex((x) => x.i === cur)
+    const next = shown[at < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, at + d))]
+    if (next) go(next.i)
   }
   const seek = (s: number) => {
     if (media.current) media.current.currentTime = s
   }
 
-  // 재생 중엔 시각을 따라 슬라이드가 넘어간다
+  // 재생하거나 영상 막대를 옮기면 그 시각의 슬라이드로
   const onTime = (e: React.SyntheticEvent<HTMLMediaElement>) => {
     const now = e.currentTarget.currentTime
     setT(now)
-    if (e.currentTarget.paused || !slide || covers(slide, now)) return
+    if (!slide || covers(slide, now)) return
     const k = slides.findIndex((s) => covers(s, now))
     if (k >= 0) go(k, false)
   }
 
-  // J/K 다음/이전, Space 재생, D 차이, / 검색 (입력칸 안에서는 끔)
+  // J/K 다음/이전, Space 재생, D 차이, / 검색. 입력칸과 버튼·영상 위에선 그 요소의 기본 동작을 둔다
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.altKey || e.metaKey) return
-      const tag = document.activeElement?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') (document.activeElement as HTMLElement).blur()
-        return
-      }
-      const key = e.key.toLowerCase()
-      if (key === 'j') go(cur + 1)
-      else if (key === 'k') go(cur - 1)
-      else if (key === 'd' && slide?.corrected) setMode((x) => (x === 'diff' ? 'corrected' : 'diff'))
-      else if (e.key === '/') search.current?.focus()
-      else if (e.key === ' ' && media.current) {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+      const el = e.target as HTMLElement
+      if (el.closest('input, textarea')) return
+      // 키 위치(code)로 판단: 한글 자판 상태에서도 J/K/D가 동작한다
+      const key = e.code
+      if (key === 'KeyJ') step(1)
+      else if (key === 'KeyK') step(-1)
+      else if (key === 'KeyD' && slide?.corrected) setMode((x) => (x === 'diff' ? 'corrected' : 'diff'))
+      else if (key === 'Slash') search.current?.focus()
+      else if (key === 'Space' && media.current && !el.closest('button, a, video, audio, [role=button]')) {
         if (media.current.paused) media.current.play()
         else media.current.pause()
-      }
-      else return
+      } else return
       e.preventDefault()
     }
     window.addEventListener('keydown', k)
@@ -157,14 +207,25 @@ export function Reader({ lecture, backLabel, onBack }: Props) {
     return (
       <div className="flex items-center gap-3 p-6">
         <p className="text-destructive">노트를 불러오지 못했습니다. {error}</p>
-        <Button variant="outline" size="sm" onClick={onBack}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setError(null)
+            load()
+          }}
+        >
+          다시 시도
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onBack}>
           돌아가기
         </Button>
       </div>
     )
   if (!data) return <p className="p-6 text-muted-foreground">노트를 불러오는 중입니다.</p>
 
-  const playingUtt = slide?.utterances.findIndex((u) => playing && t * 1000 >= u.start_ms && t * 1000 < u.end_ms) ?? -1
+  // 지금 영상 시각의 발화 (처음 열었을 때 0초는 표시 안 함)
+  const currentUtt = t > 0 ? (slide?.utterances.findIndex((u) => t * 1000 >= u.start_ms && t * 1000 < u.end_ms) ?? -1) : -1
 
   return (
     <div className="flex h-full flex-col">
@@ -172,8 +233,17 @@ export function Reader({ lecture, backLabel, onBack }: Props) {
         <Button variant="ghost" size="icon-sm" aria-label={`${backLabel} 회차 목록으로`} onClick={onBack}>
           <ArrowLeft strokeWidth={1.75} />
         </Button>
+        <span className="shrink-0 text-muted-foreground">
+          {backLabel}
+          {no != null && (
+            <>
+              {' · '}
+              <span className="font-mono text-xs">{String(no).padStart(2, '0')}</span>회차
+            </>
+          )}
+        </span>
         <h1 className="truncate text-lg font-semibold">{data.title}</h1>
-        {slides.length > 0 && (
+        {slides.length > 1 && (
           <span className="ml-auto font-mono text-xs text-muted-foreground">
             {cur + 1}/{slides.length}
           </span>
@@ -181,29 +251,54 @@ export function Reader({ lecture, backLabel, onBack }: Props) {
       </div>
 
       {slides.length === 0 ? (
-        <p className="p-6 text-muted-foreground">슬라이드가 없는 회차입니다. 음성 전용 회차의 구간 보기는 아직 준비 중입니다.</p>
+        <p className="p-6 text-muted-foreground">인식된 말소리가 없습니다.</p>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)_320px]">
           <aside className="flex min-h-0 flex-col border-r">
             <div className="p-2">
-              <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="노트 검색 (/)" aria-label="노트 검색" />
+              <Input
+                ref={search}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Enter' && shown[0]) {
+                    go(shown[0].i)
+                    e.currentTarget.blur()
+                  } else if (e.key === 'Escape') {
+                    setQ('')
+                    e.currentTarget.blur()
+                  }
+                }}
+                placeholder="노트 검색 (/)"
+                aria-label="노트 검색"
+              />
             </div>
             <ol ref={listRef} className="min-h-0 flex-1 overflow-auto px-2 pb-2">
               {shown.length === 0 && <li className="px-1 py-2 text-muted-foreground">검색 결과가 없습니다.</li>}
               {shown.map(({ s, i }) => (
-                <li key={s.no} className="py-1">
+                <li key={s.no} data-i={i} className="py-1">
                   <button
-                    className={`flex w-full flex-col gap-1 rounded-md p-1 text-left ${i === cur ? 'ring-2 ring-primary' : 'hover:bg-muted'}`}
+                    className={`flex w-full flex-col gap-1 rounded-md p-1 text-left ${i === cur ? 'bg-muted' : 'hover:bg-muted'}`}
                     aria-current={i === cur ? 'true' : undefined}
                     onClick={() => go(i)}
                   >
                     {s.image && (
-                      <img src={fileUrl(`/lectures/${lecture}/slides/${s.no}/image`)} alt="" loading="lazy" className="aspect-video w-full rounded-sm border object-cover" />
+                      <img
+                        src={fileUrl(`/lectures/${lecture}/slides/${s.no}/image`)}
+                        alt=""
+                        loading="lazy"
+                        className={`aspect-video w-full rounded-sm border object-cover ${i === cur ? 'ring-2 ring-primary' : ''}`}
+                      />
                     )}
-                    <span className="flex items-center gap-1.5 text-xs">
+                    <span className="flex items-center gap-2 text-xs">
                       <span className="font-mono text-muted-foreground">{s.no}</span>
                       <span className="min-w-0 flex-1 truncate">{s.title || hms(s.start_s)}</span>
-                      {s.corrected && <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="교정됨" />}
+                      {s.corrected && (
+                        <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground">
+                          <span className="sr-only">교정됨</span>
+                        </span>
+                      )}
                     </span>
                   </button>
                 </li>
@@ -213,50 +308,66 @@ export function Reader({ lecture, backLabel, onBack }: Props) {
 
           <div ref={body} className="min-h-0 overflow-auto">
             {slide && (
-              <article className="mx-auto flex max-w-[68ch] flex-col gap-4 px-6 py-6">
+              <article className="text-read mx-auto flex max-w-[68ch] flex-col gap-4 px-6 py-6">
                 {slide.image && (
                   <img src={fileUrl(`/lectures/${lecture}/slides/${slide.no}/image`)} alt={`슬라이드 ${slide.no}`} className="w-full rounded-md border" />
                 )}
-                <div className="flex items-center gap-3">
-                  <button className="shrink-0 font-mono text-xs whitespace-nowrap text-muted-foreground hover:text-foreground" onClick={() => seek(slide.start_s)}>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <button className="shrink-0 font-mono whitespace-nowrap hover:text-foreground" onClick={() => seek(slide.start_s)}>
                     {hms(slide.start_s)} – {hms(slide.end_s)}
                   </button>
                   {slide.page && (
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                      {slide.page.pdf} · p.<span className="font-mono">{slide.page.page}</span>
+                    <span className="flex min-w-0">
+                      <span className="truncate">{slide.page.pdf}</span>
+                      <span className="shrink-0 whitespace-nowrap">
+                        {' · p.'}
+                        <span className="font-mono">{slide.page.page}</span>
+                      </span>
+                    </span>
+                  )}
+                  {unsure > 0 && m !== 'diff' && (
+                    <span className="shrink-0 whitespace-nowrap">
+                      미확정 <span className="font-mono">{unsure}</span>
                     </span>
                   )}
                   {slide.corrected ? (
-                    <div role="group" aria-label="보기" className="ml-auto flex shrink-0 rounded-md border p-0.5 text-xs whitespace-nowrap">
-                      {(['corrected', 'raw', 'diff'] as Mode[]).map((k) => (
-                        <button
-                          key={k}
-                          aria-pressed={m === k}
-                          className={`rounded-sm px-2 py-0.5 ${m === k ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-                          onClick={() => setMode(k)}
-                        >
-                          {k === 'corrected' ? '교정본' : k === 'raw' ? '원문' : '차이 (D)'}
-                        </button>
-                      ))}
+                    <div role="group" aria-label="보기" className="ml-auto flex h-7 shrink-0 rounded-md border p-0.5 whitespace-nowrap">
+                      {(['corrected', 'raw', 'diff'] as Mode[]).map((k) => {
+                        const b = (
+                          <button
+                            key={k}
+                            aria-pressed={m === k}
+                            className={`h-full rounded-sm px-2 ${m === k ? 'bg-muted text-foreground' : 'hover:text-foreground'}`}
+                            onClick={() => setMode(k)}
+                          >
+                            {k === 'corrected' ? '교정본' : k === 'raw' ? '원문' : '차이'}
+                          </button>
+                        )
+                        return k === 'diff' ? (
+                          <Tooltip key={k}>
+                            <TooltipTrigger asChild>{b}</TooltipTrigger>
+                            <TooltipContent>
+                              <kbd className="border-background/30 text-background">D</kbd>
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          b
+                        )
+                      })}
                     </div>
                   ) : (
-                    <span className="ml-auto text-xs text-muted-foreground">교정 전</span>
+                    <span className="ml-auto shrink-0">교정 전</span>
                   )}
                 </div>
                 {slide.corrected?.title && <h2 className="text-lg font-semibold">{slide.corrected.title}</h2>}
-                <div className="text-read break-keep">
-                  {m === 'corrected' && slide.corrected && slide.corrected.text.split(/\n+/).map((para, i) => <p key={i} className="mb-4">{para}</p>)}
-                  {m === 'raw' &&
-                    (slide.utterances.length ? (
-                      <p>
-                        {slide.utterances.map((u, i) => (
-                          <UtteranceText key={i} u={u} current={i === playingUtt} onSeek={seek} />
-                        ))}
-                      </p>
-                    ) : (
-                      <p className="text-muted-foreground">이 슬라이드 구간에는 말소리가 없습니다.</p>
-                    ))}
-                  {m === 'diff' && slide.corrected && <Diff raw={slide.raw} corrected={slide.corrected.text} />}
+                <div className="break-keep">
+                  {m === 'diff' && slide.corrected ? (
+                    <Diff raw={slide.raw} corrected={slide.corrected.text} />
+                  ) : paras.some((p) => p.length) ? (
+                    <Note paras={paras} utts={slide.utterances} current={currentUtt} onSeek={seek} />
+                  ) : (
+                    <p className="text-muted-foreground">이 슬라이드 구간에는 말소리가 없습니다.</p>
+                  )}
                 </div>
               </article>
             )}
@@ -272,35 +383,28 @@ export function Reader({ lecture, backLabel, onBack }: Props) {
                   preload="metadata"
                   className="aspect-video w-full rounded-md border bg-black"
                   onTimeUpdate={onTime}
-                  onPlay={() => setPlaying(true)}
-                  onPause={() => setPlaying(false)}
+                  onSeeked={onTime}
                 />
               ) : (
-                <audio
-                  ref={media}
-                  src={fileUrl(`/lectures/${lecture}/media`)}
-                  controls
-                  preload="metadata"
-                  className="w-full"
-                  onTimeUpdate={onTime}
-                  onPlay={() => setPlaying(true)}
-                  onPause={() => setPlaying(false)}
-                />
+                <audio ref={media} src={fileUrl(`/lectures/${lecture}/media`)} controls preload="metadata" className="w-full" onTimeUpdate={onTime} onSeeked={onTime} />
               )
             ) : (
               <p className="text-xs text-muted-foreground">원본 파일을 찾을 수 없어 재생할 수 없습니다.</p>
             )}
-            <section className="flex flex-col gap-2">
-              <h2 className="text-xs text-muted-foreground">요약</h2>
-              {slide?.corrected?.summary ? (
+            {slide?.corrected?.summary && (
+              <section className="flex flex-col gap-2">
+                <h2 className="text-xs text-muted-foreground">요약</h2>
                 <p className="break-keep">{slide.corrected.summary}</p>
-              ) : (
-                <p className="text-muted-foreground">이 슬라이드는 아직 요약이 없습니다. Claude가 교정할 때 함께 남깁니다.</p>
-              )}
-              {slide?.corrected?.notes && <p className="break-keep text-muted-foreground">{slide.corrected.notes}</p>}
-            </section>
+              </section>
+            )}
+            {slide?.corrected?.notes && (
+              <section className="flex flex-col gap-2">
+                <h2 className="text-xs text-muted-foreground">교정 메모</h2>
+                <p className="break-keep text-muted-foreground">{slide.corrected.notes}</p>
+              </section>
+            )}
             <p className="mt-auto text-xs text-muted-foreground">
-              <kbd>J</kbd> <kbd>K</kbd> 슬라이드 · <kbd>Space</kbd> 재생 · <kbd>D</kbd> 차이 · <kbd>/</kbd> 검색
+              <kbd>J</kbd> <kbd>K</kbd> 슬라이드 · <kbd>Space</kbd> 재생 · <kbd>D</kbd> 차이 · <kbd>/</kbd> 검색 · 문장을 누르면 그 시점으로
             </p>
           </aside>
         </div>
