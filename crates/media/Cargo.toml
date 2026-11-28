@@ -1,0 +1,6 @@
+[package]
+name = "lecnote-media"
+edition.workspace = true
+version.workspace = true
+
+# 의존성 없음: ffmpeg는 외부 프로세스 + pipe, dHash와 변화점 검출은 std만으로 충분하다.
