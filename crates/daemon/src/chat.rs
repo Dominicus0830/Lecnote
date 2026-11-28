@@ -409,3 +409,15 @@ pub async fn events(State(app): State<App>, Path(id): Path<i64>) -> Sse<impl Str
         .map(|e| Ok(Event::default().json_data(e).expect("직렬화")));
     Sse::new(s).keep_alive(KeepAlive::default())
 }
+
+/// Claude Code 설치 확인 (PROMPT 10.6). 로그인은 첫 메시지의 오류로 알 수 있어 따로 호출하지 않는다 (토큰 절약)
+pub async fn status() -> Json<Value> {
+    let mut cmd = Command::new("claude");
+    cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => Json(json!({ "installed": true, "version": String::from_utf8_lossy(&o.stdout).trim() })),
+        _ => Json(json!({ "installed": false })),
+    }
+}

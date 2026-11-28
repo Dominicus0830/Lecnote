@@ -86,6 +86,7 @@ export function watchJob(job: number, on: (e: JobEvent) => void): () => void {
     invoke('watch_job', { job, onEvent: ch }).catch((err) => live && on({ job, stage: 'job', state: 'error', pct: 0, msg: errText(err), t: Date.now(), seq: 0 }))
     return () => {
       live = false
+      invoke('unwatch', { id: ch.id }).catch(() => {})
     }
   }
   const es = new EventSource(`/api/jobs/${job}/events`)
@@ -129,6 +130,8 @@ export function watchChat(chat: number, on: (e: ChatEvent) => void): () => void 
     invoke('watch_chat', { chat, onEvent: ch }).catch((err) => live && on({ chat, kind: 'error', data: { text: errText(err) } }))
     return () => {
       live = false
+      // Rust 쪽 SSE 읽기도 멈춘다 (안 그러면 daemon 연결이 화면 수만큼 쌓인다)
+      invoke('unwatch', { id: ch.id }).catch(() => {})
     }
   }
   const es = new EventSource(`/api/chats/${chat}/events`)

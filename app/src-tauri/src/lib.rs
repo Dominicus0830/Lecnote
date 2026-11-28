@@ -2,10 +2,16 @@
 
 use lecnote_client::{Daemon, Method};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::{Manager, State, ipc::Channel};
 
 struct D(Daemon);
+
+/// 중계 중인 SSE 읽기 작업 (채널 id → 작업). 화면이 구독을 끊으면 unwatch로 멈춘다.
+#[derive(Default)]
+struct Watches(Mutex<HashMap<u32, tauri::async_runtime::JoinHandle<()>>>);
 
 /// 개발 중엔 LECNOTE_DAEMON으로 지정, 설치본은 앱과 같은 폴더
 fn daemon_exe() -> PathBuf {
@@ -21,11 +27,12 @@ async fn api(d: State<'_, D>, method: String, path: String, body: Option<Value>)
     d.0.request(m, &path, body).await?.text().await.map_err(|e| e.to_string())
 }
 
-/// daemon SSE를 읽어 이 호출 전용 채널로 웹뷰에 보낸다. `stop(이벤트)`가 true면 멈춘다. 화면이 닫혀 채널이 끊겨도 멈춘다.
+/// daemon SSE를 읽어 이 호출 전용 채널로 웹뷰에 보낸다. `stop(이벤트)`가 true면, 또는 화면이 unwatch하면 멈춘다.
 /// 앱 전역 이벤트를 쓰면 화면을 나갔다 들어올 때 이전 구독의 이벤트가 새 구독과 섞이므로 호출마다 채널을 받는다.
-async fn relay(d: &Daemon, path: &str, ch: Channel<Value>, stop: fn(&Value) -> bool) -> Result<(), String> {
+async fn relay(d: &Daemon, w: &Watches, path: &str, ch: Channel<Value>, stop: fn(&Value) -> bool) -> Result<(), String> {
     let mut r = d.request(Method::GET, path, None).await?;
-    tauri::async_runtime::spawn(async move {
+    let id = ch.id();
+    let h = tauri::async_runtime::spawn(async move {
         // 청크 경계에서 한글 UTF-8이 잘릴 수 있어 바이트로 모아 줄 단위로 자른다
         let mut buf: Vec<u8> = Vec::new();
         while let Ok(Some(chunk)) = r.chunk().await {
@@ -42,19 +49,30 @@ async fn relay(d: &Daemon, path: &str, ch: Channel<Value>, stop: fn(&Value) -> b
             }
         }
     });
+    let mut m = w.0.lock().unwrap();
+    m.retain(|_, h| !h.inner().is_finished());
+    m.insert(id, h);
     Ok(())
+}
+
+/// 화면이 구독을 끊을 때 (대화 화면을 나감 등). 이미 끝난 작업이면 아무 일 없음
+#[tauri::command]
+fn unwatch(w: State<'_, Watches>, id: u32) {
+    if let Some(h) = w.0.lock().unwrap().remove(&id) {
+        h.abort();
+    }
 }
 
 /// 작업 진행 이벤트. 작업이 끝나면(job done/error) 멈춘다.
 #[tauri::command]
-async fn watch_job(d: State<'_, D>, job: i64, on_event: Channel<Value>) -> Result<(), String> {
-    relay(&d.0, &format!("/jobs/{job}/events"), on_event, |v| v["stage"] == "job" && (v["state"] == "done" || v["state"] == "error")).await
+async fn watch_job(d: State<'_, D>, w: State<'_, Watches>, job: i64, on_event: Channel<Value>) -> Result<(), String> {
+    relay(&d.0, &w, &format!("/jobs/{job}/events"), on_event, |v| v["stage"] == "job" && (v["state"] == "done" || v["state"] == "error")).await
 }
 
 /// 학습 대화 이벤트. 대화 화면을 닫을 때까지 계속.
 #[tauri::command]
-async fn watch_chat(d: State<'_, D>, chat: i64, on_event: Channel<Value>) -> Result<(), String> {
-    relay(&d.0, &format!("/chats/{chat}/events"), on_event, |_| false).await
+async fn watch_chat(d: State<'_, D>, w: State<'_, Watches>, chat: i64, on_event: Channel<Value>) -> Result<(), String> {
+    relay(&d.0, &w, &format!("/chats/{chat}/events"), on_event, |_| false).await
 }
 
 /// 웹뷰의 <img>/<video>는 헤더를 못 붙이므로 `http://lecnote.localhost/<daemon 경로>`를 여기서 받아 토큰을 붙여 전달한다.
@@ -91,6 +109,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(D(Daemon::new(daemon_exe())))
+        .manage(Watches::default())
         .register_asynchronous_uri_scheme_protocol("lecnote", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -100,7 +119,7 @@ pub fn run() {
                 responder.respond(res);
             });
         })
-        .invoke_handler(tauri::generate_handler![api, watch_job, watch_chat])
+        .invoke_handler(tauri::generate_handler![api, watch_job, watch_chat, unwatch])
         .run(tauri::generate_context!())
         .expect("tauri 실행 실패");
 }

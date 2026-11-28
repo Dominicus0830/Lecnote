@@ -1,10 +1,13 @@
 // ⑦ 학습 대화: 왼쪽 이 과목 대화 목록, 가운데 대화(문서처럼, 도구 호출은 한 줄), 오른쪽 범위·사용량. Claude Code headless를 daemon이 띄운다
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { ArrowLeft, Plus } from 'lucide-react'
+import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Button } from '@/components/ui/button'
-import { errText, getJson, postJson, watchChat, type Chat as ChatT, type ChatEvent, type ChatMessage } from '@/lib/api'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { del, errText, getJson, patchJson, postJson, watchChat, type Chat as ChatT, type ChatEvent, type ChatMessage } from '@/lib/api'
 
 type Line = ChatMessage & { pending?: boolean; toolId?: string }
 type S = { lines: Line[]; draft: string; busy: boolean; tokens: { in: number; out: number } }
@@ -56,15 +59,53 @@ type Props = {
   onBack: () => void
   /** 대화 목록(제목·시각) 다시 읽기 */
   onChanged: () => void
+  onDeleted: () => void
 }
 
-export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged }: Props) {
+/** 아이콘 버튼 + 이름 툴팁 */
+function Icon({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** Claude Code 설치 여부 (앱 실행 중 한 번만 확인) */
+let claudeStatus: Promise<{ installed: boolean; version?: string }> | null = null
+
+export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged, onDeleted }: Props) {
+  const [renaming, setRenaming] = useState(false)
+  const [name, setName] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [installed, setInstalled] = useState(true)
   const [s, dispatch] = useReducer(reduce, { lines: [], draft: '', busy: false, tokens: { in: 0, out: 0 } })
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const end = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const info = chats.find((c) => c.id === chat)
+
+  useEffect(() => {
+    claudeStatus ??= getJson<{ installed: boolean }>('/claude/status')
+    claudeStatus.then((r) => setInstalled(r.installed), () => {})
+  }, [])
+
+  const rename = async () => {
+    setRenaming(false)
+    if (!name.trim() || name.trim() === info?.title) return
+    try {
+      await patchJson(`/chats/${chat}`, { title: name })
+      onChanged()
+    } catch (e) {
+      setError(errText(e))
+    }
+  }
 
   useEffect(() => {
     getJson<{ chat: ChatT; messages: ChatMessage[] }>(`/chats/${chat}`).then(
@@ -131,6 +172,44 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
       </aside>
 
       <section className="flex min-h-0 flex-col">
+        <div className="flex h-12 shrink-0 items-center gap-1 border-b px-6">
+          {renaming ? (
+            <Input
+              autoFocus
+              aria-label="대화 이름"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Enter') rename()
+                else if (e.key === 'Escape') setRenaming(false)
+              }}
+              onBlur={rename}
+              className="h-8 w-80"
+            />
+          ) : (
+            <h1 className="truncate font-semibold">{info?.title || '새 대화'}</h1>
+          )}
+          {!renaming && (
+            <Icon
+              label="이름 바꾸기"
+              onClick={() => {
+                setName(info?.title ?? '')
+                setRenaming(true)
+              }}
+            >
+              <Pencil strokeWidth={1.75} />
+            </Icon>
+          )}
+          <Icon label="대화 삭제" onClick={() => setDeleting(true)}>
+            <Trash2 strokeWidth={1.75} />
+          </Icon>
+        </div>
+        {!installed && (
+          <p className="border-b px-6 py-2 text-xs text-destructive">
+            Claude Code를 찾을 수 없습니다. 설치한 뒤 터미널에서 <code className="font-mono">claude</code>를 한 번 실행해 로그인하세요.
+          </p>
+        )}
         <div className="min-h-0 flex-1 overflow-auto">
           <div className="mx-auto flex max-w-[68ch] flex-col gap-6 px-6 py-6">
             {error && <p className="text-destructive">대화를 불러오지 못했습니다. {error}</p>}
@@ -235,6 +314,36 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
         </section>
         <p className="mt-auto text-muted-foreground">Claude는 이 범위의 노트만 lecnote 도구로 읽습니다. 파일 수정이나 인터넷 검색은 하지 않습니다.</p>
       </aside>
+      <Dialog open={deleting} onOpenChange={setDeleting}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>이 대화를 삭제할까요?</DialogTitle>
+            <DialogDescription>메시지 기록이 모두 지워지고 되돌릴 수 없습니다. 회차 노트는 그대로입니다.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(false)}>
+              취소
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() =>
+                del(`/chats/${chat}`).then(
+                  () => {
+                    setDeleting(false)
+                    onDeleted()
+                  },
+                  (e) => {
+                    setDeleting(false)
+                    setError(errText(e))
+                  },
+                )
+              }
+            >
+              대화 삭제
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

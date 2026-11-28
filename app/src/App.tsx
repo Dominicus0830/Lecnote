@@ -109,6 +109,10 @@ export default function App() {
               onNew={() => setNewChat(true)}
               onBack={() => setChat(null)}
               onChanged={loadChats}
+              onDeleted={() => {
+                setChat(null)
+                loadChats()
+              }}
             />
           ) : job?.read ? (
             <Reader key={job.lecture.id} lecture={job.lecture.id} no={job.lecture.no} backLabel={subject?.name ?? '과목 없음'} onBack={() => setJob(null)} />

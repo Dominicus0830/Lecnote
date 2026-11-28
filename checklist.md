@@ -112,7 +112,10 @@
 - [x] Tauri watch_chat 채널 (relay 공용화)
 - [x] app: 과목 화면 탭(홈/회차), 홈 = 최근 회차 3 + 학습 대화, 새 대화 창(범위 선택), 대화 화면(목록/대화/범위·사용량, 마크다운 표·코드, 도구 한 줄, 빠른 명령, Ctrl+Enter, 중단, 다시 보내기)
 - [x] 브라우저 확인: 과목 전체 대화에서 list_lectures 호출 + 표 답변, 회차 대화 기록 표시
-- [ ] Tauri 창에서 대화 확인, watch_chat 구독 해제(지금은 화면을 나가도 Rust 쪽 SSE 읽기가 daemon 끊길 때까지 남음)
-- [ ] 대화 이름 바꾸기/삭제 UI, 분기(--fork-session), 첫 진입 Claude Code 상태 확인(10.6), KaTeX, 앱 종료 시 claude 정리(Job Object)
+- [x] 구독 해제: Tauri `unwatch(채널 id)`로 Rust 쪽 SSE 읽기 작업 abort (작업·대화 둘 다)
+- [ ] Tauri 창에서 대화 확인
+- [x] 대화 머리글: 이름 바꾸기(인라인), 삭제(확인 창, 작업 폴더도 삭제)
+- [x] GET /claude/status (`claude --version`, 10초 제한). 없으면 대화 화면에 한 줄 안내. 로그인 확인은 토큰이 들어서 첫 메시지 오류로 대신
+- [ ] 분기(--fork-session), KaTeX, 앱 종료 시 claude 정리(Job Object)
 - [ ] unslop 검수
 - [ ] 사용량: 첫 턴 입력 ~88k(대부분 캐시 읽기). 범위 안내문·도구 수 줄이면 감소 여지

@@ -92,6 +92,7 @@ async fn main() {
         .route("/chats/{id}/messages", post(chat::send))
         .route("/chats/{id}/stop", post(chat::stop))
         .route("/chats/{id}/events", get(chat::events))
+        .route("/claude/status", get(chat::status))
         .route("/subjects", get(api::subjects).post(api::add_subject))
         .route("/subjects/{id}", patch(api::rename_subject).delete(api::delete_subject))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
