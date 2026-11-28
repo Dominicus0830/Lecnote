@@ -65,8 +65,12 @@
   --radius-3xl: 6px;
   --radius-4xl: 6px;
 
-  --shadow-float: 0 4px 12px rgb(0 0 0 / 0.08);
+  /* 다크에서 값이 바뀌어야 하므로 직접 값이 아니라 변수 참조 */
+  --shadow-float: var(--ln-shadow);
   --ease-ln: cubic-bezier(0.2, 0, 0, 1);
+  /* transition-* 유틸리티 기본값 = 모션 토큰 (C4) */
+  --default-transition-duration: var(--ln-dur-fast);
+  --default-transition-timing-function: var(--ease-ln);
 }
 
 :root {
@@ -92,6 +96,7 @@
   --ln-diff-num-fg: #92400e;
   --ln-dur-fast: 150ms;
   --ln-dur-base: 200ms;
+  --ln-shadow: 0 4px 12px rgb(0 0 0 / 0.08);
 }
 
 /* 다크는 라이트를 뒤집지 않고 값을 따로 정한다 (B: NEW) */
@@ -115,7 +120,7 @@
   --ln-lowconf: #fbbf24;
   --ln-diff-num-bg: #2a2310;
   --ln-diff-num-fg: #fcd34d;
-  --shadow-float: 0 4px 12px rgb(0 0 0 / 0.4);
+  --ln-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -150,6 +155,15 @@
   :focus-visible {
     outline: 2px solid var(--ring) !important;
     outline-offset: 2px;
+  }
+  /* 열고 닫는 애니메이션(tw-animate-css)도 모션 토큰 곡선을 쓴다 */
+  [class*="animate-in"],
+  [class*="animate-out"] {
+    --tw-ease: var(--ease-ln);
+  }
+  /* 표 행은 스크롤 컨테이너 안이라 바깥 링이 잘린다 → 안쪽으로 */
+  tr:focus-visible {
+    outline-offset: -2px !important;
   }
   kbd {
     @apply font-mono text-[11px] leading-4 px-1 border rounded-sm text-muted-foreground;

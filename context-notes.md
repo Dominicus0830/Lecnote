@@ -81,6 +81,15 @@
     포커스는 전역 :focus-visible !important (중요 선언은 레이어 순서 역전 → utilities의 outline-none을 이김).
   - DB 마이그레이션: CREATE TABLE IF NOT EXISTS는 열을 안 늘림 → pragma_table_info로 없는 열만 ALTER.
   - 함정: PowerShell 5.1 -replace 대체 문자열의 `$_`는 "입력 전체" → 파일이 통째로 중복됨. 복구함. 문자열 치환은 .Replace()나 [regex]::Replace.
+- M7 unslop 검수 (2026-11-28):
+  - 새 플러그인은 현재 세션에 안 로드됨 → `claude -p`(Read/Glob/Grep/Skill만 허용)로 별도 검수.
+  - AI티 패턴은 0. 지적은 상태 정확성/정렬/토큰 쪽. 가장 큰 것: 처리 화면 재진입 시 상태 소실.
+    → daemon이 작업별 이력(시작/끝, 최신 진행률, 최근 문장 5개)을 t(ms)와 seq로 보관·재전송. seq 발급·저장·전송은 한 잠금 안.
+    → Tauri는 앱 전역 이벤트 대신 호출마다 ipc::Channel (이전 화면 구독과 섞이지 않게).
+  - 모델 로드는 "오디오(준비)"로, STT 시간은 실제 인식부터. STT 캐시면 오디오도 cached.
+  - Tailwind @theme inline은 값을 유틸리티에 박아 넣음 → 다크에서 바뀌어야 하는 값은 var() 참조로.
+  - tw-animate-css는 --tw-ease를 씀(확인함) → animate-in/out에 모션 토큰 곡선 연결.
+  - 브라우저 미리보기 스크린샷은 백그라운드에서 전환 효과 도중 찍힐 수 있음 → 이상하면 computed style 확인 후 다시 찍기.
 - 사용자 결정 (2026-11-28):
   - Claude Desktop 연결은 하지 않는다. Claude는 앱 채팅의 `claude -p`로만 쓴다. 설정 화면의 Desktop 스니펫(4.3)은 뺀다.
   - 디자인 참고 링크와 refs/ai-ti 스크린샷은 참고용일 뿐. lecnote 작업(읽기, 교정 확인, 슬라이드/영상/원문 오가기)에 맞춘 고유 디자인이 목표.

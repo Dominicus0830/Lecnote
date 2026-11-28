@@ -11,13 +11,13 @@ export default function App() {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-10 shrink-0 items-center border-b bg-surface px-4">
+      <header className="flex h-10 shrink-0 items-center border-b bg-surface px-6">
         <button className="font-semibold" onClick={() => setView({ name: 'library' })}>
           lecnote
         </button>
       </header>
       <main className="min-h-0 flex-1 overflow-auto">
-        {view.name === 'library' && <Library onOpen={(lecture, job) => job && setView({ name: 'job', lecture, job })} />}
+        {view.name === 'library' && <Library onOpen={(lecture, job) => setView({ name: 'job', lecture, job })} />}
         {view.name === 'job' && (
           <Processing
             key={view.job}

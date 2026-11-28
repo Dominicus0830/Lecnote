@@ -1,4 +1,5 @@
 // ③ 처리 중: 단계 목록(오디오 → 음성 인식 → 슬라이드 → 정렬) + 진행 바 + 경과/남은 시간 + 인식 문장 최근 5줄
+// 시각은 daemon 이벤트의 t로 계산한다 → 화면을 나갔다 다시 들어와도(daemon이 이력을 다시 보냄) 그대로 복원된다.
 import { useEffect, useReducer, useState } from 'react'
 import { ArrowLeft, Check, Circle, LoaderCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -7,75 +8,101 @@ import { hms } from '@/lib/format'
 
 type StageKey = 'audio' | 'stt' | 'slides' | 'align'
 type Stage = { state: 'wait' | 'run' | 'done' | 'cached' | 'error'; pct: number; t0?: number; t1?: number; msg: string }
-type S = { stages: Record<StageKey, Stage>; lines: { t: number; text: string }[]; done: boolean; error: string | null }
+type S = {
+  stages: Record<StageKey, Stage>
+  lines: { id: number; t: number; text: string }[]
+  done: boolean
+  error: string | null
+  seq: number
+  start?: number
+  end?: number
+}
 
 const LABEL: Record<StageKey, string> = { audio: '오디오', stt: '음성 인식', slides: '슬라이드', align: '정렬' }
 const blank = (): Stage => ({ state: 'wait', pct: 0, msg: '' })
-const init = (): S => ({ stages: { audio: blank(), stt: blank(), slides: blank(), align: blank() }, lines: [], done: false, error: null })
+const init = (): S => ({ stages: { audio: blank(), stt: blank(), slides: blank(), align: blank() }, lines: [], done: false, error: null, seq: 0 })
 
 /** daemon 단계 이름 → 화면 단계. PDF 매칭(match)과 발화 정렬(align)은 사용자에겐 "정렬" 하나 */
 const keyOf = (s: JobEvent['stage']): StageKey | null => (s === 'match' ? 'align' : s === 'job' ? null : s)
 
-function reduce(s: S, e: JobEvent): S {
-  const now = Date.now()
-  if (e.stage === 'stt' && e.state === 'segment') return { ...s, lines: [...s.lines, { t: e.pct, text: e.msg }].slice(-5) }
+function reduce(s0: S, e: JobEvent): S {
+  // 이력 재전송과 실시간 이벤트가 겹치면 이미 본 seq는 건너뜀 (seq 0 = DB에서 복원한 최종 상태)
+  if (e.seq !== 0 && e.seq <= s0.seq) return s0
+  const s = { ...s0, seq: Math.max(s0.seq, e.seq), start: s0.start ?? (e.t || undefined) }
+  const t = e.t || undefined
+  if (e.stage === 'stt' && e.state === 'segment') {
+    return { ...s, lines: [...s.lines, { id: e.seq, t: e.pct, text: e.msg }].slice(-5) }
+  }
   if (e.stage === 'job') {
+    const st = { ...s.stages }
     if (e.state === 'error') {
-      const st = { ...s.stages }
-      for (const k of Object.keys(st) as StageKey[]) if (st[k].state === 'run') st[k] = { ...st[k], state: 'error', t1: now }
-      return { ...s, stages: st, error: e.msg }
+      for (const k of Object.keys(st) as StageKey[]) if (st[k].state === 'run') st[k] = { ...st[k], state: 'error', t1: t }
+      return { ...s, stages: st, error: e.msg, end: t }
     }
     if (e.state === 'done') {
-      const st = { ...s.stages }
-      for (const k of Object.keys(st) as StageKey[]) if (st[k].state !== 'cached') st[k] = { ...st[k], state: 'done', pct: 100, t1: st[k].t1 ?? now }
-      return { ...s, stages: st, done: true }
+      for (const k of Object.keys(st) as StageKey[]) if (st[k].state !== 'cached') st[k] = { ...st[k], state: 'done', pct: 100, t1: st[k].t1 ?? t }
+      return { ...s, stages: st, done: true, end: t }
     }
     return s
   }
   const k = keyOf(e.stage)
   if (!k) return s
   const cur = s.stages[k]
+  // match가 끝나도 발화 정렬(align)이 남아 있으므로 "정렬"은 계속 진행 중
+  const matchDone = e.stage === 'match' && e.state === 'done'
   const next: Stage =
     e.state === 'cached'
       ? { state: 'cached', pct: 100, msg: e.msg }
-      : e.state === 'done'
-        ? { ...cur, state: k === 'align' && e.stage === 'match' ? 'run' : 'done', pct: 100, t1: now, msg: e.msg || cur.msg }
-        : { ...cur, state: 'run', pct: e.state === 'progress' ? e.pct : cur.pct, t0: cur.t0 ?? now, msg: e.msg || cur.msg }
-  // 음성 인식 첫 이벤트가 오면 오디오 단계는 끝난 것 (오디오 done 이벤트를 놓쳤을 때)
-  const stages = { ...s.stages, [k]: next }
-  if (k === 'stt' && stages.audio.state === 'wait') stages.audio = { ...stages.audio, state: 'done', pct: 100 }
-  return { ...s, stages }
+      : e.state === 'done' && !matchDone
+        ? { ...cur, state: 'done', pct: 100, t1: t, msg: e.msg || cur.msg }
+        : { ...cur, state: 'run', pct: e.state === 'progress' ? e.pct : cur.pct, t0: cur.t0 ?? t, msg: e.msg || cur.msg }
+  return { ...s, stages: { ...s.stages, [k]: next } }
 }
 
-function Icon({ st, current }: { st: Stage['state']; current: boolean }) {
-  const c = `size-4 shrink-0 ${current ? 'text-primary' : 'text-muted-foreground'}`
-  if (st === 'run') return <LoaderCircle className={`${c} motion-safe:animate-spin`} strokeWidth={1.75} />
-  if (st === 'done' || st === 'cached') return <Check className={c} strokeWidth={1.75} />
+function Icon({ st }: { st: Stage['state'] }) {
+  if (st === 'run') return <LoaderCircle className="size-4 shrink-0 text-primary motion-safe:animate-spin" strokeWidth={1.75} />
+  if (st === 'done' || st === 'cached') return <Check className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
   if (st === 'error') return <X className="size-4 shrink-0 text-destructive" strokeWidth={1.75} />
-  return <Circle className={c} strokeWidth={1.75} />
+  return <Circle className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+}
+
+/** 문장 속 숫자만 mono (P4: 숫자는 항상 같은 모양) */
+function Nums({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\d+)/).map((p, i) =>
+        /^\d+$/.test(p) ? (
+          <span key={i} className="font-mono text-xs">
+            {p}
+          </span>
+        ) : (
+          p
+        ),
+      )}
+    </>
+  )
 }
 
 type Props = { lecture: Lecture; job: number; onBack: () => void; onRetry: (job: number) => void }
 
 export function Processing({ lecture, job, onBack, onRetry }: Props) {
   const [s, dispatch] = useReducer(reduce, undefined, init)
-  const [, tick] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => watchJob(job, dispatch), [job])
-  // 경과 시간 표시용 1초 갱신 (진행 중일 때만)
+  // 진행 중인 단계의 경과 시간 표시용 1초 갱신
   useEffect(() => {
     if (s.done || s.error) return
-    const t = setInterval(() => tick((n) => n + 1), 1000)
+    const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [s.done, s.error])
 
   const keys: StageKey[] = lecture.kind === 'video' ? ['audio', 'stt', 'slides', 'align'] : ['audio', 'stt', 'align']
-  const now = Date.now()
 
   const timeText = (g: Stage) => {
     if (g.state === 'cached') return '이전 결과 사용'
     if (!g.t0) return ''
-    const el = ((g.t1 ?? now) - g.t0) / 1000
+    const el = Math.max(0, ((g.t1 ?? now) - g.t0) / 1000)
     if (g.state === 'run' && g.pct > 2 && g.pct < 100) return `${hms(el)} · 남음 ${hms((el * (100 - g.pct)) / g.pct)}`
     return hms(el)
   }
@@ -83,7 +110,7 @@ export function Processing({ lecture, job, onBack, onRetry }: Props) {
   return (
     <div className="flex max-w-3xl flex-col gap-6 p-6">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="icon-sm" aria-label="라이브러리로" onClick={onBack}>
+        <Button variant="ghost" size="icon-sm" className="-ml-2" aria-label="라이브러리로" onClick={onBack}>
           <ArrowLeft strokeWidth={1.75} />
         </Button>
         <h1 className="truncate text-xl font-semibold">{lecture.title}</h1>
@@ -93,14 +120,22 @@ export function Processing({ lecture, job, onBack, onRetry }: Props) {
         {keys.map((k) => {
           const g = s.stages[k]
           const current = g.state === 'run'
+          const pct = g.state === 'wait' ? 0 : g.pct
           return (
             <li key={k} className="grid h-10 grid-cols-[16px_96px_1fr_160px] items-center gap-3 border-b last:border-b-0">
-              <Icon st={g.state} current={current} />
+              <Icon st={g.state} />
               <span className={current ? 'text-foreground' : 'text-muted-foreground'}>{LABEL[k]}</span>
-              <span className="h-1 rounded-sm bg-muted" aria-hidden>
+              <span
+                role="progressbar"
+                aria-label={`${LABEL[k]} 진행률`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(pct)}
+                className="h-1 overflow-hidden rounded-xs bg-border"
+              >
                 <span
-                  className={`block h-1 rounded-sm transition-[width] duration-200 ${current ? 'bg-primary' : 'bg-muted-foreground'}`}
-                  style={{ width: `${g.state === 'wait' ? 0 : g.state === 'run' && k !== 'stt' && g.pct === 0 ? 8 : g.pct}%` }}
+                  className={`block h-1 w-full origin-left transition-transform duration-200 ease-ln ${current ? 'bg-primary' : 'bg-muted-foreground'}`}
+                  style={{ transform: `scaleX(${pct / 100})` }}
                 />
               </span>
               <span className="text-right font-mono text-xs text-muted-foreground">{timeText(g)}</span>
@@ -118,7 +153,7 @@ export function Processing({ lecture, job, onBack, onRetry }: Props) {
             onClick={() =>
               postJson<{ job: number }>(`/jobs/${job}/retry`, {}).then(
                 (r) => onRetry(r.job),
-                (e) => dispatch({ job, stage: 'job', state: 'error', pct: 0, msg: errText(e) }),
+                (e) => dispatch({ job, stage: 'job', state: 'error', pct: 0, msg: errText(e), t: Date.now(), seq: 0 }),
               )
             }
           >
@@ -126,14 +161,30 @@ export function Processing({ lecture, job, onBack, onRetry }: Props) {
           </Button>
         </div>
       )}
-      {s.done && <p className="text-muted-foreground">{s.stages.align.msg || '처리가 끝났습니다.'}</p>}
+
+      {s.done && (
+        <div className="flex items-center gap-3">
+          <p className="flex-1 text-muted-foreground">
+            처리가 끝났습니다. <Nums text={s.stages.align.msg} />
+            {s.start && s.end ? (
+              <>
+                {' · 처리 '}
+                <span className="font-mono text-xs">{hms((s.end - s.start) / 1000)}</span>
+              </>
+            ) : null}
+          </p>
+          <Button variant="outline" size="sm" onClick={onBack}>
+            라이브러리로
+          </Button>
+        </div>
+      )}
 
       {s.lines.length > 0 && (
         <section className="flex flex-col gap-1">
           <h2 className="text-xs text-muted-foreground">인식된 문장</h2>
           <ul className="flex flex-col gap-1">
-            {s.lines.map((l, i) => (
-              <li key={`${l.t}-${i}`} className="flex gap-3 text-muted-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150">
+            {s.lines.map((l) => (
+              <li key={l.id} className="flex gap-3 text-muted-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150">
                 <span className="w-12 shrink-0 text-right font-mono text-xs leading-5">{hms(l.t)}</span>
                 <span>{l.text}</span>
               </li>

@@ -64,6 +64,10 @@ pub struct Ev {
     pub state: &'static str,
     pub pct: f32,
     pub msg: String,
+    /// 발생 시각 (유닉스 ms). 화면이 경과 시간을 이 값으로 계산한다.
+    pub t: u64,
+    /// 이 daemon 안에서 증가하는 번호. 이력 재전송과 실시간 이벤트가 겹칠 때 중복 제거용 (0 = DB에서 복원)
+    pub seq: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,16 +83,50 @@ struct SlidesOut {
 type MatchOut = Vec<Option<(String, i64, f32, String)>>;
 
 /// 진행 상황을 SSE 구독자와 GET /jobs/{id}에 같이 알린다.
+/// 작업별 이력도 들고 있어서 화면을 나갔다 다시 들어와도 단계/시각이 그대로 복원된다.
 #[derive(Clone)]
 pub struct Bus {
     pub tx: broadcast::Sender<Ev>,
     pub last: Arc<Mutex<HashMap<i64, Ev>>>,
+    pub hist: Arc<Mutex<HashMap<i64, Vec<Ev>>>>,
+    seq: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// 이력 압축: 진행률은 단계마다 최신 1개, 인식 문장은 최근 5개. 나머지(시작/끝/캐시/에러)는 전부.
+fn push_hist(v: &mut Vec<Ev>, ev: Ev) {
+    match ev.state {
+        "progress" => v.retain(|e| !(e.state == "progress" && e.stage == ev.stage)),
+        "segment" => {
+            let n = v.iter().filter(|e| e.state == "segment").count();
+            if n >= 5 {
+                let first = v.iter().position(|e| e.state == "segment").unwrap();
+                v.remove(first);
+            }
+        }
+        _ => {}
+    }
+    v.push(ev);
 }
 
 impl Bus {
+    pub fn new() -> Self {
+        Self {
+            tx: broadcast::channel(1024).0,
+            last: Default::default(),
+            hist: Default::default(),
+            seq: Default::default(),
+        }
+    }
+
     pub fn emit(&self, job: i64, stage: &'static str, state: &'static str, pct: f32, msg: impl Into<String>) {
-        let ev = Ev { job, stage, state, pct, msg: msg.into() };
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        // STT와 슬라이드 스레드가 동시에 보낸다. 번호 발급·저장·전송을 한 잠금 안에서 해야
+        // 구독자에게 번호 순서대로 도착한다 (화면은 이미 본 번호보다 작은 건 버린다).
+        let mut hist = self.hist.lock().unwrap();
+        let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let ev = Ev { job, stage, state, pct, msg: msg.into(), t, seq };
         self.last.lock().unwrap().insert(job, ev.clone());
+        push_hist(hist.entry(job).or_default(), ev.clone());
         let _ = self.tx.send(ev); // 구독자가 없으면 실패하는데 정상
     }
 }
@@ -145,7 +183,8 @@ impl Worker {
             if !spec.model.is_file() {
                 return Err(format!("음성 인식 모델이 없습니다. {} 에 ggml-large-v3.bin을 두세요.", spec.model.display()));
             }
-            bus.emit(job, "stt", "running", 0.0, "모델 로드");
+            // 모델 로드는 "오디오(준비)"로 보여서 음성 인식 시간이 실제 인식부터 재지게 한다
+            bus.emit(job, "audio", "running", 0.0, "모델 준비");
             let s = Stt::load(&spec.model, 0).map_err(|x| e(&x))?;
             self.stt = Some((spec.model.clone(), s));
         }
@@ -155,6 +194,8 @@ impl Worker {
         let (segs, slides) = std::thread::scope(|sc| {
             let a = sc.spawn(|| -> Result<Vec<Segment>, String> {
                 if let Some(s) = stt_cached {
+                    // 인식 결과가 캐시에 있으면 오디오 추출도 건너뛴다
+                    bus.emit(job, "audio", "cached", 100.0, "");
                     bus.emit(job, "stt", "cached", 100.0, format!("세그먼트 {}", s.len()));
                     return Ok(s);
                 }
@@ -162,6 +203,7 @@ impl Worker {
                 bus.emit(job, "audio", "running", 0.0, "오디오 추출");
                 let pcm = lecnote_stt::decode_pcm(&spec.media, spec.range).map_err(|x| e(&x))?;
                 bus.emit(job, "audio", "done", 100.0, format!("{:.0}초", pcm.len() as f64 / 16000.0));
+                bus.emit(job, "stt", "running", 0.0, "인식");
                 let (b2, b3, job2) = (bus.clone(), bus.clone(), job);
                 let s = stt
                     .expect("위에서 로드")
@@ -291,8 +333,10 @@ impl Worker {
             })
             .unwrap_or_default();
         store.replace_results(lecture, &seg_rows, &slide_rows).map_err(|x| e(&x))?;
+        // 총 시간은 화면이 이벤트 시각으로 계산해 mono로 보여 준다
+        let _ = t0;
         let slides_txt = if video { format!(" · 슬라이드 {}장", slide_rows.len()) } else { String::new() };
-        bus.emit(job, "align", "done", 100.0, format!("발화 {}개{slides_txt} · {:.0}초", seg_rows.len(), t0.elapsed().as_secs_f64()));
+        bus.emit(job, "align", "done", 100.0, format!("발화 {}개{slides_txt}", seg_rows.len()));
         Ok(())
     }
 }
@@ -305,6 +349,25 @@ mod tests {
     fn video_by_extension() {
         assert!(is_video(Path::new("a.MP4")));
         assert!(!is_video(Path::new("a.mp3")));
+    }
+
+    #[test]
+    fn hist_keeps_latest_progress_and_last_five_segments() {
+        let ev = |stage, state, pct| Ev { job: 1, stage, state, pct, msg: String::new(), t: 0, seq: 0 };
+        let mut v = Vec::new();
+        push_hist(&mut v, ev("stt", "running", 0.0));
+        for p in [10.0, 20.0, 30.0] {
+            push_hist(&mut v, ev("stt", "progress", p));
+        }
+        for i in 0..7 {
+            push_hist(&mut v, ev("stt", "segment", i as f32));
+        }
+        push_hist(&mut v, ev("slides", "progress", 50.0));
+        let prog: Vec<_> = v.iter().filter(|e| e.state == "progress").map(|e| (e.stage, e.pct)).collect();
+        assert_eq!(prog, [("stt", 30.0), ("slides", 50.0)]);
+        let segs: Vec<f32> = v.iter().filter(|e| e.state == "segment").map(|e| e.pct).collect();
+        assert_eq!(segs, [2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(v[0].state, "running"); // 시작 이벤트(시각)는 남는다
     }
 
     #[test]

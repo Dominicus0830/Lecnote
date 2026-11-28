@@ -3,7 +3,7 @@
 use lecnote_client::{Daemon, Method};
 use serde_json::Value;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{State, ipc::Channel};
 
 struct D(Daemon);
 
@@ -21,9 +21,10 @@ async fn api(d: State<'_, D>, method: String, path: String, body: Option<Value>)
     d.0.request(m, &path, body).await?.text().await.map_err(|e| e.to_string())
 }
 
-/// 작업 진행 SSE를 읽어 "job-event"로 웹뷰에 보낸다. 작업이 끝나면(job done/error) 멈춘다.
+/// 작업 진행 SSE를 읽어 이 호출 전용 채널로 웹뷰에 보낸다. 작업이 끝나면(job done/error) 멈춘다.
+/// 앱 전역 이벤트를 쓰면 화면을 나갔다 들어올 때 이전 구독의 이벤트가 새 구독과 섞이므로 호출마다 채널을 받는다.
 #[tauri::command]
-async fn watch_job(app: AppHandle, d: State<'_, D>, job: i64) -> Result<(), String> {
+async fn watch_job(d: State<'_, D>, job: i64, on_event: Channel<Value>) -> Result<(), String> {
     let mut r = d.0.request(Method::GET, &format!("/jobs/{job}/events"), None).await?;
     tauri::async_runtime::spawn(async move {
         // 청크 경계에서 한글 UTF-8이 잘릴 수 있어 바이트로 모아 줄 단위로 자른다
@@ -36,8 +37,8 @@ async fn watch_job(app: AppHandle, d: State<'_, D>, job: i64) -> Result<(), Stri
                 let Some(data) = line.trim_end().strip_prefix("data:") else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(data.trim()) else { continue };
                 let end = v["stage"] == "job" && (v["state"] == "done" || v["state"] == "error");
-                let _ = app.emit("job-event", &v);
-                if end {
+                // 화면이 닫혀 채널이 끊기면 전송 실패 → 그만 읽는다
+                if on_event.send(v).is_err() || end {
                     return;
                 }
             }

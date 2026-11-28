@@ -17,10 +17,8 @@ use axum::{
 use lecnote_core::{DbError, Store, file_hash, home};
 use pipeline::{Bus, Ev, JobSpec, Worker};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, mpsc};
-use tokio::sync::broadcast;
 use tokio_stream::{Stream, StreamExt, wrappers::BroadcastStream};
 
 #[derive(Clone)]
@@ -41,8 +39,7 @@ async fn main() {
     getrandom::fill(&mut raw).expect("OS 난수 실패");
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
 
-    let (tx, _) = broadcast::channel(1024);
-    let bus = Bus { tx, last: Arc::new(Mutex::new(HashMap::new())) };
+    let bus = Bus::new();
 
     // 작업 스레드: 큐에서 하나씩 꺼내 처리 (GPU 작업 동시 1개). 자기 DB 연결을 따로 쓴다 (WAL).
     let (qtx, qrx) = mpsc::channel::<(i64, i64, JobSpec)>();
@@ -170,17 +167,19 @@ fn current(app: &App, id: i64) -> Option<Ev> {
         "error" => ("error", error.unwrap_or_default()),
         _ => ("error", "daemon이 처리 도중 종료되어 중단되었습니다.".to_string()),
     };
-    Some(Ev { job: id, stage: "job", state, pct: 0.0, msg })
+    Some(Ev { job: id, stage: "job", state, pct: 0.0, msg, t: 0, seq: 0 })
 }
 
 async fn job_status(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Ev>, StatusCode> {
     current(&app, id).map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
-/// 현재 상태 1건을 먼저 보내고, 이후 이 job의 이벤트만 흘려보낸다.
+/// 이 작업의 이력(단계 시작/끝, 최신 진행률, 최근 문장)을 먼저 보내고 이후 실시간 이벤트를 흘려보낸다.
+/// 구독을 먼저 걸고 이력을 읽어서 사이에 놓치는 이벤트가 없다. 겹치는 건 화면이 seq로 거른다.
 async fn job_events(State(app): State<App>, Path(id): Path<i64>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let first = current(&app, id);
     let live = BroadcastStream::new(app.bus.tx.subscribe()).filter_map(move |r| r.ok().filter(|e: &Ev| e.job == id));
+    let past = app.bus.hist.lock().unwrap().get(&id).cloned();
+    let first = past.unwrap_or_else(|| current(&app, id).into_iter().collect());
     let s = tokio_stream::iter(first).chain(live).map(|e| Ok(Event::default().json_data(e).expect("직렬화")));
     Sse::new(s).keep_alive(KeepAlive::default())
 }

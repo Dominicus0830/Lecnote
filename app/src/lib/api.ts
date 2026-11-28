@@ -1,6 +1,5 @@
 // daemon 호출 창구: Tauri 앱에선 Rust 명령(토큰은 Rust만 앎), 브라우저 미리보기(개발)에선 Vite 프록시 /api
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { Channel, invoke } from '@tauri-apps/api/core'
 
 export const isTauri = '__TAURI_INTERNALS__' in window
 
@@ -41,6 +40,10 @@ export type JobEvent = {
   state: 'queued' | 'running' | 'progress' | 'segment' | 'cached' | 'done' | 'error'
   pct: number
   msg: string
+  /** 발생 시각 (유닉스 ms, 0 = DB에서 복원) */
+  t: number
+  /** daemon 안 순번 (0 = DB에서 복원) */
+  seq: number
 }
 
 export type Role = 'video' | 'audio' | 'slides' | 'textbook' | 'exam' | 'assignment' | 'notes' | 'code' | 'other'
@@ -49,16 +52,13 @@ export type Classified = { path: string; role: Role; size: number; pages: number
 /** 작업 진행 이벤트 구독. 끝나면 스스로 멈춘다. 돌려준 함수로 취소. */
 export function watchJob(job: number, on: (e: JobEvent) => void): () => void {
   if (isTauri) {
-    let stop = () => {}
-    let cancelled = false
-    listen<JobEvent>('job-event', (e) => e.payload.job === job && on(e.payload)).then((un) => {
-      if (cancelled) un()
-      else stop = un
-    })
-    invoke('watch_job', { job }).catch((err) => on({ job, stage: 'job', state: 'error', pct: 0, msg: String(err) }))
+    // 구독마다 전용 채널: 이전 화면의 구독 이벤트가 섞이지 않는다
+    let live = true
+    const ch = new Channel<JobEvent>()
+    ch.onmessage = (e) => live && on(e)
+    invoke('watch_job', { job, onEvent: ch }).catch((err) => live && on({ job, stage: 'job', state: 'error', pct: 0, msg: errText(err), t: Date.now(), seq: 0 }))
     return () => {
-      cancelled = true
-      stop()
+      live = false
     }
   }
   const es = new EventSource(`/api/jobs/${job}/events`)

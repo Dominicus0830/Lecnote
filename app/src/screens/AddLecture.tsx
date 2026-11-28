@@ -121,7 +121,7 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
           }`}
         >
           <FileUp className="size-5 shrink-0" strokeWidth={1.75} />
-          <span className="flex-1">영상이나 녹음 파일을 끌어다 놓으세요. 슬라이드, 교재 PDF도 같이 넣을 수 있습니다.</span>
+          <span className="flex-1">영상이나 녹음 파일과 자료(선택)를 끌어다 놓으세요.</span>
           {isTauri && (
             <Button
               variant="outline"
@@ -139,28 +139,27 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
         {/* 브라우저 미리보기(개발)에선 드롭으로 경로를 못 얻어서 경로 붙여넣기만 둔다 */}
         {!isTauri && import.meta.env.DEV && (
           <div className="flex gap-2">
-            <Input value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="파일 경로 (개발용)" className="h-8" />
+            <Input value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="파일 경로 (개발용)" />
             <Button
               variant="outline"
-              size="sm"
               onClick={() => {
                 add(pasted.split(/[\n;]/).map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean))
                 setPasted('')
               }}
             >
-              추가
+              경로 추가
             </Button>
           </div>
         )}
 
         {files.length > 0 && (
-          <ul className="flex flex-col divide-y rounded-md border">
+          <ul className="flex max-h-60 flex-col divide-y overflow-y-auto rounded-md border">
             {files.map((f, i) => (
               <li key={f.path} className="flex h-10 items-center gap-3 px-3">
                 <span className="min-w-0 flex-1 truncate" title={f.path}>
                   {baseName(f.path)}
                 </span>
-                {!USED.includes(f.role) && <span className="text-xs text-subtle">아직 처리하지 않음</span>}
+                {!USED.includes(f.role) && <span className="text-xs text-muted-foreground">아직 처리하지 않음</span>}
                 <span className="w-20 text-right font-mono text-xs text-muted-foreground">
                   {f.pages != null ? `${f.pages}쪽` : bytes(f.size)}
                 </span>
@@ -183,7 +182,10 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
                   variant="ghost"
                   size="icon-sm"
                   aria-label={`${baseName(f.path)} 빼기`}
-                  onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}
+                  onClick={() => {
+                    setFiles((cur) => cur.filter((_, j) => j !== i))
+                    setError(null)
+                  }}
                 >
                   <X strokeWidth={1.75} />
                 </Button>
@@ -196,11 +198,12 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
           <p className="text-xs text-muted-foreground">화면 없음 · 슬라이드 PDF를 같이 넣으면 슬라이드별로 나뉩니다.</p>
         )}
         {media.length > 1 && <p className="text-xs text-destructive">영상이나 녹음 파일은 하나만 넣어 주세요.</p>}
+        {files.length > 0 && media.length === 0 && <p className="text-xs text-muted-foreground">영상이나 녹음 파일을 넣어 주세요.</p>}
 
         <div className="grid grid-cols-2 gap-3">
           <label className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">과목 (용어집)</span>
-            <Input list="lecnote-subjects" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="예: 자료구조" className="h-8" />
+            <Input list="lecnote-subjects" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="예: 자료구조" />
             <datalist id="lecnote-subjects">
               {subjects.map((s) => (
                 <option key={s} value={s} />
@@ -213,7 +216,6 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={media[0] ? baseName(media[0].path).replace(/\.[^.]+$/, '') : '파일 이름'}
-              className="h-8"
             />
           </label>
         </div>
@@ -225,7 +227,7 @@ export function AddLecture({ open, subjects, initial, onClose, onStarted }: Prop
             취소
           </Button>
           <Button disabled={!canStart} onClick={start}>
-            시작
+            처리 시작
           </Button>
         </DialogFooter>
       </DialogContent>
