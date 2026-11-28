@@ -25,4 +25,13 @@
   - 로드 3.15s, 인식 201~203s, 1분당 20.1~20.3s → 1시간 약 20분. GPU compute 82~97%라 GPU 병목.
   - **GPU VRAM은 8GB** (8144MiB). 16GB가 아님. 모델 2개를 동시에 띄우는 설계는 VRAM 예산을 확인해야 한다.
   - 기준선 전문은 bench/large-v3_600-1200.txt (gitignore). 오인식 예: "dividend"가 "divided"로 나옴.
+- 속도 비교 (같은 10분, 1시간 환산, 기준선 large-v3 beam5 대비 CER):
+  - large-v3 beam5 20.1분 / greedy 12.2분 (15.1%)
+  - turbo-q8 beam5 7.0분 (27.2%) / greedy 5.3분 (18.6%)
+  - Qwen3-ASR-1.7B 26.9분 이상
+  - turbo와 Qwen은 영어 전공 용어를 한글 음차로 적는다 (cin→c인, assignment→어사이먼트). 이 앱 도메인에 불리.
+  - 정답이 없어서 CER은 "기준선과 다른 정도"일 뿐 정확도가 아니다.
+- Q0 No-go. 스파이크 코드에 창 절단 무한 루프 버그가 있었음 (look == win일 때 start에 머묾). 1시간 낭비. 수정 + 테스트 추가.
+  외부 프로세스 벤치는 항상 타임아웃을 건다.
+- crispasr 빌드: vcvars64 필요, 런타임 DLL 6개 (crispasr, whisper, ggml, ggml-base, ggml-cpu, ggml-vulkan).
 - `target-cpu=native`는 `.cargo/config.toml` rustflags로 (Cargo profile에 해당 키 없음).

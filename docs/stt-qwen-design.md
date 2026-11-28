@@ -1,6 +1,6 @@
 # STT를 Qwen3-ASR로 전환하는 설계 (v2, 반대 검토 반영)
 
-상태: 설계 확정, 구현 전. 전환 여부는 Q0 스파이크 실측 후 결정.
+상태: **No-go (2026-11-28 Q0 실측).** large-v3 유지. 결과는 맨 아래 8장.
 근거 인용은 CrispASR upstream v0.8.55 소스 (`src/` 아래 파일:줄). 하위 에이전트가 읽은 것이라 Q0에서 재확인.
 
 ## 0. 순서 (검토에서 바뀐 것)
@@ -122,3 +122,23 @@ impl Stt {
 | aligner 파일명 실수로 다른 경로 | 로드 시 파일명 검사, 아니면 에러 |
 | 창 경계 단어 손실 | 무음 절단, Q0에서 경계 육안 확인 |
 | 10분 정답으로도 차이가 작음 | "동률이면 유지" 규칙 |
+
+## 8. Q0 실측 결과 (2026-11-28, RX 9060 XT 8GB, Lecture_05 10:00~)
+
+crispasr v0.8.55 (rev 0e591b2), qwen3-asr-1.7b-q8_0 + forced-aligner-0.6b-q8_0, Vulkan.
+
+| 항목 | 결과 | Go 조건 |
+|---|---|---|
+| 빌드 | 성공. 단 vcvars64 환경 필요 (crispasr-sys가 cmake를 직접 호출), DLL 6개를 exe 옆에 배포해야 함 | 5 통과 (절차 필요) |
+| CPU vs Vulkan 출력 | 60s 클립 글자 단위 동일 (CER 0.00%) | 5 통과 |
+| 토큰 확률 | 실제 값 나옴. 10분 2,713토큰 중 -1은 0개, 1.0은 5개, <0.5는 56개 | 3 판단 가능 |
+| 단어 타임스탬프 | 10분 2,821단어 비단조 0개 | 통과 |
+| 속도 (1시간 환산) | 120s 창 74.9분 / 60s 창 50.8분 / 30s 창 30.1분 / 30s + FUSED_QKV 26.9분 | **4 실패** (large-v3 beam5 20.1분보다도 느림) |
+| GPU 효율 | compute 97%인데 CPU 대비 15%만 빠름 (60s: Vulkan 44s, CPU 52s) | – |
+| 창 경계 | 30s 창은 60s 창 대비 텍스트 18% 달라짐 | 맥락 단절 실측됨 |
+| 용어 | dividend/divisor는 whisper보다 정확. 그러나 cout→"쓰여서로", int main→"인티베인", 영어 용어를 한글 음차 | 2 불리 |
+
+이유 추정: 오디오 인코더 기본이 전체 길이 O(T²) attention (upstream PERFORMANCE.md "Long-form single-pass"),
+AMD Vulkan 커널 효율. 검토 에이전트의 "인코더는 창 단위 attention" 주장은 upstream 문서와 어긋났음.
+
+결론: No-go. large-v3 유지. crates/stt-spike는 재평가용으로 남기되 기본 빌드에서 제외.

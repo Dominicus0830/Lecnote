@@ -33,8 +33,11 @@ fn main() {
     eprintln!("[load] {:.2}s", t.elapsed().as_secs_f64());
 
     let t = Instant::now();
+    // 빔 크기 실험용. 기본 5 (whisper.cpp 기본값)
+    let beam: i32 = std::env::var("LECNOTE_BEAM").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    eprintln!("[beam] {beam}");
     let segs = stt
-        .transcribe(&pcm, "ko", None, |p| eprint!("\r[stt] {p:3}%"))
+        .transcribe(&pcm, "ko", beam, None, |p| eprint!("\r[stt] {p:3}%"))
         .expect("인식 실패");
     let secs = t.elapsed().as_secs_f64();
     eprintln!();

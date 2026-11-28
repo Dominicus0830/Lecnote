@@ -1,0 +1,10 @@
+[package]
+name = "lecnote-stt-spike"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+# Q0 스파이크: Qwen3-ASR + ForcedAligner를 돌리는 ggml 런타임. crates.io 패키지엔 C++ 소스가 없어 git rev 고정.
+# whisper-rs와 같은 바이너리에 넣으면 ggml 심볼이 겹치므로 별도 크레이트로 둔다.
+crispasr = { git = "https://github.com/CrispStrobe/CrispASR", rev = "0e591b2409e47824a242baae80255d150e9aa0a9", features = ["vulkan"] }
