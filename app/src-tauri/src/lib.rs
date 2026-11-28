@@ -104,9 +104,29 @@ async fn proxy(d: &Daemon, req: tauri::http::Request<Vec<u8>>) -> Result<tauri::
     out.body(body.to_vec()).map_err(|e| e.to_string())
 }
 
+/// 앱 창이 앱 화면 밖으로 이동하지 못하게 한다 (Claude 답·노트 속 링크, 도식 링크 등 어떤 경로든).
+/// 배포판은 http://tauri.localhost, 개발 중에는 Vite(localhost:1420)만 허용
+fn same_app(url: &tauri::Url) -> bool {
+    let host = url.host_str();
+    host == Some("tauri.localhost") || url.scheme() == "tauri" || (cfg!(dev) && host == Some("localhost") && url.port() == Some(1420))
+}
+
+fn nav_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("nav-guard")
+        .on_navigation(|_, url| {
+            let ok = same_app(url);
+            if !ok {
+                eprintln!("[app] 앱 밖으로 이동 막음: {url}");
+            }
+            ok
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(nav_guard())
         .plugin(tauri_plugin_dialog::init())
         .manage(D(Daemon::new(daemon_exe())))
         .manage(Watches::default())
@@ -122,4 +142,20 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![api, watch_job, watch_chat, unwatch])
         .run(tauri::generate_context!())
         .expect("tauri 실행 실패");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_app;
+
+    #[test]
+    fn only_app_pages_are_navigable() {
+        let ok = |s: &str| same_app(&tauri::Url::parse(s).unwrap());
+        assert!(ok("http://tauri.localhost/"));
+        assert!(ok("http://tauri.localhost/index.html#x"));
+        assert!(!ok("https://evil.example/"));
+        assert!(!ok("http://lecnote.localhost/lectures/1/media"), "daemon 프록시로 창을 옮기지 않는다");
+        assert!(!ok("http://localhost:8080/"));
+        assert!(!ok("file:///C:/Windows/"));
+    }
 }

@@ -200,3 +200,9 @@
   - 관계 가리기: visibility:hidden은 "라벨이 있던 자리"가 안 보여 회상 과제가 안 됨 → color transparent + ::after "?" 그리고 클릭한 라벨만 .shown. 다시 가리면 .shown 모두 제거.
   - 같은 id로 다시 그리면 mermaid가 화면의 이전 SVG를 지워 높이가 무너짐 → 그릴 때마다 id-seq.
   - checklist.md·context-notes.md가 CRLF가 되어 sed의 `$` 앵커가 안 맞음 → 이 파일들은 Edit 도구나 cat >>로.
+
+## Tauri CSP·창 이동 차단 (2026-11-29)
+- 창 이동: nav-guard 플러그인 on_navigation. 허용 = http://tauri.localhost(배포) / tauri: / 개발 중 localhost:1420. lecnote.localhost(daemon 프록시)로도 창을 옮기지 않음 (테스트).
+- CSP(배포): script-src 'self'(Tauri가 자기 스크립트 해시를 붙임), style-src 'unsafe-inline'(Mermaid SVG <style>, React style 속성), img/media는 lecnote.localhost, connect는 ipc. object/frame none.
+- devCsp를 따로 둔 이유: csp만 쓰면 개발에도 주입되어 Vite HMR(ws)·인라인 스크립트가 막힘.
+- window.open(새 창)은 막지 않음: 앱 코드에 없고 마크다운 링크·도식 링크는 이미 글자로 바꾸거나 지움.
