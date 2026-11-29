@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- lecnote 화면 개편 시안: Claude Desktop식 3단(사이드바·본문·오른쪽 패널) → 창 폭에 따라 2단·1단. 정적 HTML, 앱 코드 아님 -->
+<!-- lecnote 화면 개편 시안: Claude Desktop식 사이드바·본문·오른쪽 패널 + 옆 창(여러 열, 위아래 나누기, 탭). 창 폭에 따라 옆 창 탭 → 오른쪽 겹침 → 사이드바 겹침 순으로 양보. 정적 HTML, 앱 코드 아님 -->
 <html lang="ko" class="dark">
 <head>
 <meta charset="utf-8" />
@@ -122,6 +122,26 @@ section + section { margin-top: 32px; }
 .rli { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px; border-radius: 6px; width: 100%; text-align: left; }
 .rli:hover { background: var(--muted); }
 
+/* 옆 창: 본문 오른쪽에 여는 노트·대화·슬라이드 등. 세로 열 여러 개, 한 열을 위아래로 나누거나 탭으로 겹친다 */
+.panes { display: flex; flex-shrink: 0; min-height: 0; background: var(--bg); }
+.panes:empty { display: none; }
+.panes.overlay { position: absolute; inset: 0 0 0 auto; z-index: 25; box-shadow: var(--shadow); }
+.pcol { width: 400px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); }
+.panes.overlay .pcol { width: min(420px, 100vw); }
+.pgrp { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pgrp + .pgrp { border-top: 1px solid var(--border); }
+.phead { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 4px 0 6px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.phead .ib { width: 28px; height: 28px; }
+.ptabs { display: flex; gap: 2px; flex: 1; min-width: 0; overflow: hidden; }
+.ptab { display: flex; align-items: center; gap: 4px; height: 26px; padding: 0 2px 0 8px; border-radius: 6px; font-size: 12px; color: var(--fg2); min-width: 0; max-width: 180px; white-space: nowrap; }
+.ptab > span { overflow: hidden; text-overflow: ellipsis; }
+.ptab.on { background: var(--muted); color: var(--fg); }
+.ptab .x { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 4px; color: var(--fg3); }
+.ptab .x:hover { background: var(--border); color: var(--fg); }
+.ptab .x svg { width: 12px; height: 12px; }
+.pbody { flex: 1; overflow: auto; padding: 16px; }
+a.open { color: var(--primary); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+
 /* 시안 안내 띠 (실제 앱에는 없음) */
 .proto { position: fixed; right: 12px; bottom: 12px; z-index: 50; font-size: 12px; color: var(--fg2); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; display: flex; gap: 10px; align-items: center; }
 .proto b { color: var(--fg); font-weight: 500; }
@@ -135,6 +155,7 @@ section + section { margin-top: 32px; }
     <button class="ib" aria-label="앞으로" onclick="history.forward()"><i data-lucide="chevron-right"></i></button>
     <div class="crumb" id="crumb"></div>
     <span style="flex:1"></span>
+    <button class="ib" data-pane="tasks" aria-label="처리 중 작업" title="처리 중 작업"><i data-lucide="list-todo"></i></button>
     <button class="ib" id="tTheme" aria-label="밝게·어둡게"><i data-lucide="sun-moon"></i></button>
     <button class="ib" id="tRight" aria-label="오른쪽 패널 접기·펴기" title="오른쪽 패널 (Ctrl+.)"><i data-lucide="panel-right"></i></button>
   </header>
@@ -190,6 +211,7 @@ section + section { margin-top: 32px; }
     <main class="main" id="main"></main>
 
     <aside class="right" id="right" aria-label="이 화면의 정보"></aside>
+    <div class="panes" id="panes" aria-label="옆 창"></div>
   </div>
 </div>
 <div class="proto"><b>시안</b><span id="mode"></span><span class="subtle">창 폭을 바꿔 보세요</span></div>
@@ -216,6 +238,11 @@ const P = {
   check: '<path d="M20 6 9 17l-5-5"/>',
   'arrow-up': '<path d="m5 12 7-7 7 7M12 19V5"/>',
   'file-text': '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  'rows-2': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18"/>',
+  'columns-2': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/>',
+  'maximize-2': '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  'list-todo': '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
   'list-checks': '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
 }
 const lucide = {
@@ -290,7 +317,7 @@ const V = {
   lecture: (id) => ({
     crumb: [S.oop[0], id === 'oop2' ? '02 Simple if Statement' : '01 Selection & Repetition'],
     main: `
-      <div class="head"><h1>${id === 'oop2' ? '5주차 Simple if Statement' : '5-2 Selection & Repetition'}</h1><span class="muted xs">1:38:03 · 슬라이드 11장</span></div>
+      <div class="head"><h1>${id === 'oop2' ? '5주차 Simple if Statement' : '5-2 Selection & Repetition'}</h1><span class="muted xs">1:38:03 · 슬라이드 11장</span><span style="flex:1"></span><button class="btn" data-pane="chat">${icon('columns-2')}옆에 대화 열기</button></div>
       <div class="reader">
         <div class="slide">슬라이드 3 / 11</div>
         <div class="slides-nav">${Array.from({ length: 11 }, (_, i) => `<button class="mono ${i === 2 ? 'on' : ''}">${i + 1}</button>`).join('')}</div>
@@ -324,7 +351,7 @@ const V = {
         <div class="msg-u">${n == 0 ? '「중간고사」(2026-12-10) 시험 대비 학습 자료를 만들어 저장해줘. 범위는 01·02회차.' : CHATS[n][0]}</div>
         <div class="msg-a md">
           <div class="tool">${icon('check')}list_lectures · get_canvas · save_note</div>
-          <p>범위 두 회차의 정리본과 카드 6장, 틀린 문항 2개를 근거로 학습 자료를 만들어 <b style="font-weight:500">시험 대비 › 중간고사</b>에 저장했습니다.</p>
+          <p>범위 두 회차의 정리본과 카드 6장, 틀린 문항 2개를 근거로 학습 자료를 만들어 <a class="open" data-pane="note">시험 대비 › 중간고사</a>에 저장했습니다.</p>
           <ul><li>회차별 핵심 8개 절, 개념 표, 개념도 1개</li><li>헷갈리는 점: if 단일 문장 범위, 대입/비교</li><li>예상 문제 10개와 해설</li></ul>
         </div>
         <span style="flex:1"></span>
@@ -346,7 +373,7 @@ function rpToday() {
       <button class="rli" data-go="exams:oop"><span class="mono xs subtle">12.10</span><span class="dot" style="background:var(--s1)"></span><span style="flex:1">중간고사</span></button>
     </div>
     <div><div class="rp-head"><h3>최근 공지</h3></div>
-      <button class="rli"><span class="mono xs subtle">11.28</span><span class="dot" style="background:var(--s2)"></span><b style="font-weight:600;flex:1">중간고사 범위 안내</b></button>
+      <button class="rli" data-pane="notice"><span class="mono xs subtle">11.28</span><span class="dot" style="background:var(--s2)"></span><b style="font-weight:600;flex:1">중간고사 범위 안내</b></button>
       <button class="rli"><span class="mono xs subtle">11.25</span><span class="dot" style="background:var(--s2)"></span><span style="flex:1">과제 4 제출 방법</span></button>
     </div></div>`
 }
@@ -366,9 +393,9 @@ function rpSubject(k) {
 function rpLecture() {
   return `<div class="rp">
     <div><div class="rp-head"><h3>이 회차</h3></div>
-      <button class="rli"><i data-lucide="file-text"></i><span style="flex:1">요약 노트 · 개념도</span></button>
-      <button class="rli"><i data-lucide="layers"></i><span style="flex:1">카드 <span class="mono">4</span>장</span></button>
-      <button class="rli"><i data-lucide="list-checks"></i><span style="flex:1">퀴즈 5문항</span></button>
+      <button class="rli" data-pane="note"><i data-lucide="file-text"></i><span style="flex:1">요약 노트 · 개념도</span></button>
+      <button class="rli" data-pane="cards"><i data-lucide="layers"></i><span style="flex:1">카드 <span class="mono">4</span>장</span></button>
+      <button class="rli" data-pane="cards"><i data-lucide="list-checks"></i><span style="flex:1">퀴즈 5문항</span></button>
     </div>
     <div><div class="rp-head"><h3>이 회차에 묻기</h3></div>
       <div class="composer" style="position:static;padding:0;background:none"><div class="box"><textarea placeholder="슬라이드 3에 대해 묻기"></textarea></div></div>
@@ -385,7 +412,7 @@ function rpChat(k, n) {
       <button class="rli xs muted" data-go="chats:${k}">모두 보기 <span class="mono">${CHATS.length}</span></button>
     </div>
     <div><div class="rp-head"><h3>이 대화가 만든 것</h3></div>
-      <button class="rli"><i data-lucide="file-text"></i><span style="flex:1">중간고사 대비 학습 자료</span></button>
+      <button class="rli" data-pane="note"><i data-lucide="file-text"></i><span style="flex:1">중간고사 대비 학습 자료</span></button>
     </div>
     <div><div class="rp-head"><h3>범위</h3></div><div class="xs muted">객체지향프로그래밍 전체 · 웹 검색 허용</div></div>
     <div><div class="rp-head"><h3>사용량</h3></div><div class="xs muted mono">입력 88k (캐시 82k) · 출력 6.1k</div></div>
@@ -402,27 +429,87 @@ function calCells() {
   return h
 }
 
-/* 상태: 화면, 사이드바·오른쪽 패널 열림(사용자가 고른 값, 창 폭이 허락할 때만 펼침) */
-const st = { view: 'dashboard', side: true, right: true }
-const W_TWO = 1200, W_ONE = 860
+/* 옆 창 내용 (예시) */
+const PANE = {
+  note: () => ['중간고사 대비 학습 자료', `<div class="md"><p class="xs muted">시험 대비 · 01·02회차 · Claude</p>
+    <p><b style="font-weight:500">1. if 문 형식</b></p><ul><li>조건이 참이면 바로 다음 문장 하나</li><li>여러 문장은 <code>{ }</code> 블록</li></ul>
+    <p><b style="font-weight:500">2. 헷갈리는 점</b></p><ul><li>들여쓰기는 범위를 정하지 않는다</li><li><code>=</code> 대입 / <code>==</code> 비교</li></ul>
+    <p><b style="font-weight:500">3. 예상 문제</b></p><ul><li><code>if (x &gt; 0) a(); b();</code> 에서 x = -1이면 실행되는 함수는?</li></ul></div>`],
+  chat: () => ['이 회차에 묻기', `<div class="chat"><div class="msg-u">3번 슬라이드 예제에서 b()는 왜 항상 실행돼?</div>
+    <div class="msg-a md"><p>if 뒤에 중괄호가 없으면 <code>a();</code> 한 문장만 조건에 묶이고, <code>b();</code>는 if 다음의 별개 문장이라 조건과 상관없이 실행됩니다.</p></div>
+    <div class="composer" style="position:static;padding:0;background:none"><div class="box"><textarea placeholder="이 회차에 묻기"></textarea></div></div></div>`],
+  cards: () => ['02회차 카드 4장', `<div class="list">${['if 뒤 중괄호가 없으면 묶이는 문장 수', '조건식의 = 와 == 차이', 'else는 어느 if와 짝인가', '블록 안 변수의 범위'].map((t) => `<div class="li" style="min-height:40px">${t}</div>`).join('')}</div>`],
+  notice: () => ['중간고사 범위 안내', `<p class="xs muted">미분방정식 02분반 · Canvas 공지 · 11.28</p><p>중간고사는 12월 10일 수업 시간에 봅니다. 범위는 1~7주차, 교재 1~3장입니다.</p><button class="btn" data-go="canvas:ode">과목 Canvas로</button>`],
+  tasks: () => ['처리 중 작업', `<div class="list"><div class="li"><span style="flex:1">03회차 음성 인식</span><span class="mono xs muted">42%</span></div><div class="li"><span style="flex:1">「중간고사」 학습 자료</span><span class="xs muted">Claude 답하는 중</span></div><div class="li subtle"><span style="flex:1">02회차 슬라이드 정리</span><span class="xs">완료</span></div></div>`],
+}
+/* 열린 옆 창: 여는 순서대로. stack = 앞 열 아래에 붙임(위아래 나누기), t = 마지막으로 본 시각(탭 묶음에서 앞에 보일 창) */
+let panes = [], clock = 0
+function openPane(id) {
+  const p = panes.find((x) => x.id === id)
+  if (p) p.t = ++clock
+  else panes.push({ id, stack: false, t: ++clock })
+  layout()
+}
+function closePane(id) { panes = panes.filter((p) => p.id !== id); layout() }
+
+/* 상태: 사이드바·오른쪽 패널을 펴 두고 싶은지(사용자가 고른 값). 실제로 펼지는 창 폭이 정한다 */
+const st = { view: 'dashboard', side: true, right: true, sideTemp: false, rightTemp: false }
+const SIDE = 264, INFO = 312, MAIN_MIN = 440, PANE_W = 400
+const L = {} // 마지막 배치 결과: 어느 쪽이 겹쳐 열리는지
+
+/* 폭이 모자라면 이 순서로 양보: 옆 창 열을 탭으로 접기 → 오른쪽 패널 겹치기 → 사이드바 겹치기 → 옆 창도 겹치기 */
 function layout() {
   const w = innerWidth
-  const sideOverlay = w < W_ONE, rightOverlay = w < W_TWO
-  const side = $('#side'), right = $('#right')
-  side.classList.toggle('overlay', sideOverlay)
-  right.classList.toggle('overlay', rightOverlay)
-  // 좁아지면 기본은 접힘. 사용자가 열면 겹쳐서 연다
-  const sideOpen = sideOverlay ? st.sideTemp : st.side
-  const rightOpen = rightOverlay ? st.rightTemp : st.right
-  side.classList.toggle('closed', !sideOpen)
-  right.classList.toggle('closed', !rightOpen)
-  $('#scrim').classList.toggle('on', (sideOverlay && sideOpen) || (rightOverlay && rightOpen))
-  $('#tSide').setAttribute('aria-pressed', String(!!sideOpen))
-  $('#tRight').setAttribute('aria-pressed', String(!!rightOpen))
-  $('#mode').textContent = w >= W_TWO ? '넓은 창 · 3단' : w >= W_ONE ? '중간 창 · 2단 (오른쪽은 겹쳐 열림)' : '좁은 창 · 1단 (양쪽 모두 겹쳐 열림)'
+  const cols = []
+  for (const p of panes) (p.stack && cols.length ? cols[cols.length - 1].push([p]) : cols.push([[p]]))
+  let n = cols.length, info = st.right, side = st.side, paneOverlay = false
+  const need = () => (side ? SIDE : 0) + MAIN_MIN + (info ? INFO : 0) + n * PANE_W
+  while (need() > w) {
+    if (n > 1) n--
+    else if (info) info = false
+    else if (side) side = false
+    else { paneOverlay = n > 0; break }
+  }
+  // 넘친 열은 마지막으로 보이는 열의 아래쪽 묶음에 탭으로
+  while (cols.length > Math.max(n, 1)) { const extra = cols.pop(); cols[cols.length - 1].at(-1).push(...extra.flat()) }
+  Object.assign(L, { sideOverlay: st.side && !side, rightOverlay: st.right && !info })
+  const sideEl = $('#side'), rightEl = $('#right')
+  sideEl.classList.toggle('overlay', !side)
+  rightEl.classList.toggle('overlay', !info)
+  const sideOpen = side || st.sideTemp, rightOpen = info || st.rightTemp
+  sideEl.classList.toggle('closed', !sideOpen)
+  rightEl.classList.toggle('closed', !rightOpen)
+  $('#scrim').classList.toggle('on', (!side && st.sideTemp) || (!info && st.rightTemp))
+  $('#tSide').setAttribute('aria-pressed', String(sideOpen))
+  $('#tRight').setAttribute('aria-pressed', String(rightOpen))
+  renderPanes(panes.length ? cols : [], paneOverlay)
+  const shown = (side ? 1 : 0) + 1 + (info ? 1 : 0) + (paneOverlay ? 0 : cols.length)
+  const notes = [!side && '사이드바 겹침', !info && '오른쪽 겹침', paneOverlay && '옆 창 겹침', cols.some((c) => c.some((g) => g.length > 1)) && '옆 창 일부는 탭'].filter(Boolean)
+  $('#mode').textContent = `${shown}단${notes.length ? ' · ' + notes.join(', ') : ''}`
 }
-function toggleSide() { innerWidth < W_ONE ? (st.sideTemp = !st.sideTemp) : (st.side = !st.side); layout() }
-function toggleRight() { innerWidth < W_TWO ? (st.rightTemp = !st.rightTemp) : (st.right = !st.right); layout() }
+function renderPanes(cols, overlay) {
+  const el = $('#panes')
+  el.classList.toggle('overlay', overlay)
+  el.innerHTML = cols
+    .map((groups, ci) => `<div class="pcol">${groups
+      .map((g) => {
+        const on = g.reduce((a, b) => (b.t > a.t ? b : a))
+        const [title, body] = PANE[on.id]()
+        const tabs = g.length > 1
+          ? g.map((p) => `<button class="ptab ${p === on ? 'on' : ''}" data-tab="${p.id}"><span>${PANE[p.id]()[0]}</span><span class="x" data-close="${p.id}" aria-label="닫기">${icon('x')}</span></button>`).join('')
+          : `<span class="ptab on" style="background:none;padding-left:4px;font-size:13px"><span>${title}</span></span>`
+        const canStack = panes.indexOf(on) > 0 || on.stack
+        return `<div class="pgrp"><div class="phead"><div class="ptabs">${tabs}</div>
+          ${canStack ? `<button class="ib" data-stack="${on.id}" title="${on.stack ? '옆 열로 떼기' : '위 창 아래로 붙이기'}" aria-label="${on.stack ? '옆 열로 떼기' : '위아래로 나누기'}">${icon(on.stack ? 'columns-2' : 'rows-2')}</button>` : ''}
+          <button class="ib" data-close="${on.id}" aria-label="창 닫기">${icon('x')}</button></div>
+          <div class="pbody">${body}</div></div>`
+      })
+      .join('')}</div>`)
+    .join('')
+  lucide.createIcons()
+}
+function toggleSide() { L.sideOverlay ? (st.sideTemp = !st.sideTemp) : (st.side = !st.side); layout() }
+function toggleRight() { L.rightOverlay ? (st.rightTemp = !st.rightTemp) : (st.right = !st.right); layout() }
 
 function go(to, push = true) {
   const [name, arg, n] = to.split(':')
@@ -442,6 +529,14 @@ function go(to, push = true) {
 }
 
 document.addEventListener('click', (e) => {
+  const x = e.target.closest('[data-close]')
+  if (x) { e.stopPropagation(); return closePane(x.dataset.close) }
+  const tab = e.target.closest('[data-tab]')
+  if (tab) return openPane(tab.dataset.tab)
+  const sk = e.target.closest('[data-stack]')
+  if (sk) { const p = panes.find((q) => q.id === sk.dataset.stack); p.stack = !p.stack; return layout() }
+  const pn = e.target.closest('[data-pane]')
+  if (pn) return openPane(pn.dataset.pane)
   const chev = e.target.closest('.chev')
   if (chev) { chev.closest('.grp').classList.toggle('closed'); e.stopPropagation(); return }
   const sec = e.target.closest('.sec')
