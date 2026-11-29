@@ -11,6 +11,8 @@ import { errText, isTauri, postJson, type Classified, type Lecture, type Role } 
 import { baseName, bytes, roleLabel } from '@/lib/format'
 
 const MEDIA: Role[] = ['video', 'audio']
+/** 빠른 처리(greedy) 켜 둠 (다음에 열어도 기억) */
+const FAST = 'lecnote.fastStt'
 /** 지금 처리에 쓰는 역할. 나머지는 첨부 처리(11장)가 생기면 쓴다 */
 const USED: Role[] = ['video', 'audio', 'slides', 'textbook']
 
@@ -28,6 +30,7 @@ export function AddLecture({ open, subject, initial, onClose, onStarted }: Props
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [fast, setFast] = useState(() => localStorage.getItem(FAST) === 'on')
   const [pasted, setPasted] = useState('')
 
   const add = async (paths: string[]) => {
@@ -91,6 +94,8 @@ export function AddLecture({ open, subject, initial, onClose, onStarted }: Props
           pdfs: many ? [] : pdfs,
           subject,
           title: many ? null : title.trim() || null,
+          // 빠른 처리: 탐색 폭 1(greedy). 10분 실측 1시간 20.6분 → 12.2분, 틀린 글자 8.3% → 11.2% (context-notes 속도 연구)
+          beam: fast ? 1 : 5,
         })
         r ??= one
       }
@@ -216,6 +221,24 @@ export function AddLecture({ open, subject, initial, onClose, onStarted }: Props
         )}
         {many && pdfCount > 0 && <p className="text-xs text-destructive">영상이 여러 개일 때는 슬라이드·교재 PDF를 함께 넣을 수 없습니다. PDF는 회차마다 따로 추가하세요.</p>}
         {files.length > 0 && media.length === 0 && <p className="text-xs text-muted-foreground">영상이나 녹음 파일을 넣어 주세요.</p>}
+
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            checked={fast}
+            onChange={(e) => {
+              setFast(e.target.checked)
+              localStorage.setItem(FAST, e.target.checked ? 'on' : 'off')
+            }}
+            className="mt-0.5 size-4 accent-[var(--primary)]"
+          />
+          <span className="flex flex-col">
+            <span>빠른 처리</span>
+            <span className="text-xs text-muted-foreground">
+              음성 인식이 약 40% 빨라집니다(1시간 강의 약 20분 → 12분). 대신 틀린 글자가 조금 늘고 전공 용어를 놓치는 일이 잦아집니다.
+            </span>
+          </span>
+        </label>
 
         <label className={many ? 'hidden' : 'flex flex-col gap-1'}>
           <span className="text-xs text-muted-foreground">제목 (선택)</span>
