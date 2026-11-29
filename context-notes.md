@@ -265,3 +265,4 @@
 - 모델 3.1GB는 NSIS 2GB 한계를 넘고 설치를 느리게 해서 앱 첫 실행 때 받는다(사용자는 "설치할 때 받게"라고 했으나, 끊김·이어 받기 때문에 첫 실행으로 함). 주소 고정, 크기 3,095,033,483 검증. 해시 검증은 새 의존성(sha) 없이 하려고 뺐다.
 - 빌드 스크립트: PowerShell 5.1은 BOM 없는 UTF-8 한글을 깨뜨리고, ErrorActionPreference Stop이면 cargo stderr에서 멈춘다 → BOM + Continue + $LASTEXITCODE.
 - .cargo/config의 target-cpu=native 때문에 설치본은 이 PC CPU용. 다른 PC 배포가 필요하면 빼고 다시 빌드.
+- 주의: Claude 데스크톱(MSIX) 안의 셸에서 설치·실행하면 %LOCALAPPDATA%·%APPDATA% 쓰기가 Packages\Claude_*\LocalCache로 가상화된다. 설치 확인을 거기서 하면 실제 시스템엔 설치되지 않는다(바탕화면 바로 가기만 진짜). 설치와 모델 정션 만들기는 사용자가 Claude 밖에서 해야 한다. 2026-11-29 가상화된 시험 설치는 지움.
