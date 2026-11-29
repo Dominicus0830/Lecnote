@@ -1,7 +1,7 @@
 // ③ 처리 중: 단계 목록(오디오 → 음성 인식 → 슬라이드 → 정렬) + 진행 바 + 경과/남은 시간 + 인식 문장 최근 5줄
 // 시각은 daemon 이벤트의 t로 계산한다 → 화면을 나갔다 다시 들어와도(daemon이 이력을 다시 보냄) 그대로 복원된다.
 import { useEffect, useReducer, useState } from 'react'
-import { ArrowLeft, Check, Circle, LoaderCircle, X } from 'lucide-react'
+import { Check, Circle, LoaderCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, postJson, watchJob, type JobEvent, type Lecture } from '@/lib/api'
 import { hms } from '@/lib/format'
@@ -83,9 +83,9 @@ function Nums({ text }: { text: string }) {
   )
 }
 
-type Props = { lecture: Lecture; job: number; backLabel: string; onBack: () => void; onRetry: (job: number) => void; onRead: () => void }
+type Props = { lecture: Lecture; job: number; onRetry: (job: number) => void; onRead: () => void }
 
-export function Processing({ lecture, job, backLabel, onBack, onRetry, onRead }: Props) {
+export function Processing({ lecture, job, onRetry, onRead }: Props) {
   const [s, dispatch] = useReducer(reduce, undefined, init)
   const [now, setNow] = useState(() => Date.now())
 
@@ -110,9 +110,6 @@ export function Processing({ lecture, job, backLabel, onBack, onRetry, onRead }:
   return (
     <div className="flex max-w-3xl flex-col gap-6 p-6">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="icon-sm" className="-ml-2" aria-label={`${backLabel} 회차 목록으로`} onClick={onBack}>
-          <ArrowLeft strokeWidth={1.75} />
-        </Button>
         <h1 className="truncate text-xl font-semibold">{lecture.title}</h1>
       </div>
 

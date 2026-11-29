@@ -1,6 +1,6 @@
 // 퀴즈 풀이 화면: 한 문항씩 풀고 바로 채점·해설. 객관식은 1~4(또는 ↑↓)로 고르고 Enter로 확인, 단답은 모범 답안을 보고 1/2로 스스로 채점. 채점 바꾸기, 끝나면 점수와 틀린 문항
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Check, X } from 'lucide-react'
+import { Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, postJson, type Question } from '@/lib/api'
 import { Md } from './Chat'
@@ -58,7 +58,7 @@ function Answer({ q }: { q: Question }) {
   )
 }
 
-export function QuizRun({ source, subjectName, onBack }: { source: QuizSource; subjectName: string; onBack: () => void }) {
+export function QuizRun({ source, onBack }: { source: QuizSource; onBack: () => void }) {
   const [qs, setQs] = useState<Question[] | null>(null)
   const [i, setI] = useState(0)
   /** 객관식에서 고른 번호(1부터) */
@@ -197,10 +197,6 @@ export function QuizRun({ source, subjectName, onBack }: { source: QuizSource; s
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
-        <Button variant="ghost" size="icon-sm" aria-label={`${subjectName} 과목으로 돌아가기`} onClick={onBack}>
-          <ArrowLeft strokeWidth={1.75} />
-        </Button>
-        <span className="shrink-0 text-muted-foreground">{subjectName}</span>
         <h1 className="truncate text-lg font-semibold" title={source.title}>
           {source.title}
         </h1>

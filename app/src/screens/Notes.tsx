@@ -1,6 +1,6 @@
 // 노트 탭(요약 노트·개념도·학습 자료 목록, 삭제) + 노트 화면(마크다운 본문, 개념도는 관계 라벨을 가렸다가 공개, HTML 저장·PDF 인쇄). 노트는 학습 대화에서 Claude가 만든다
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -216,10 +216,6 @@ export function NoteView({ id, subjectName, onBack }: { id: number; subjectName:
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
-        <Button variant="ghost" size="icon-sm" aria-label={`${subjectName} 과목으로 돌아가기`} onClick={onBack}>
-          <ArrowLeft strokeWidth={1.75} />
-        </Button>
-        <span className="shrink-0 text-muted-foreground">{subjectName}</span>
         <h1 className="truncate text-lg font-semibold" title={note?.title}>
           {note?.title}
         </h1>

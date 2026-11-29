@@ -386,13 +386,12 @@ export default function App() {
             ) : note != null && subject ? (
               <NoteView key={note} id={note} subjectName={subject.name} onBack={() => setNote(null)} />
             ) : quiz && subject ? (
-              <QuizRun key={JSON.stringify(quiz)} source={quiz} subjectName={subject.name} onBack={() => setQuiz(null)} />
+              <QuizRun key={JSON.stringify(quiz)} source={quiz} onBack={() => setQuiz(null)} />
             ) : review && subject ? (
               <Review
                 key={`${subject.id}-${typeof review === 'object' ? review.id : 'due'}`}
                 exam={typeof review === 'object' ? review : undefined}
                 subjectId={subject.id}
-                subjectName={subject.name}
                 onBack={() => {
                   setReview(false)
                   load()
@@ -419,14 +418,12 @@ export default function App() {
                 }}
               />
             ) : job?.read ? (
-              <Reader key={job.lecture.id} lecture={job.lecture.id} no={job.lecture.no} subjectId={job.lecture.subject_id} backLabel={subject?.name ?? '과목 없음'} onBack={() => setJob(null)} />
+              <Reader key={job.lecture.id} lecture={job.lecture.id} no={job.lecture.no} subjectId={job.lecture.subject_id} onBack={() => setJob(null)} />
             ) : job ? (
               <Processing
                 key={job.job}
                 lecture={job.lecture}
                 job={job.job}
-                backLabel={subject?.name ?? '과목 없음'}
-                onBack={() => setJob(null)}
                 onRetry={(j) => setJob({ ...job, job: j })}
                 onRead={() => {
                   load()
@@ -499,6 +496,7 @@ export default function App() {
               <Chat
                 key={p.key}
                 compact
+                narrow
                 chat={p.target.id}
                 subjectName={p.subjectName}
                 chats={chats}

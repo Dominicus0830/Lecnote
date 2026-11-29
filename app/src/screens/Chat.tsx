@@ -97,9 +97,11 @@ type Props = {
   onDeleted: () => void
   /** 앱 셸·옆 창 안: 왼쪽 대화 목록과 오른쪽 정보 칸을 빼고(목록은 앱 오른쪽 패널), 범위·사용량은 머리 줄에 */
   compact?: boolean
+  /** 옆 창: 빠른 요청 버튼을 빼고 입력칸을 낮춰 메시지 자리를 넓힌다 */
+  narrow?: boolean
 }
 
-export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged, onDeleted, compact }: Props) {
+export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged, onDeleted, compact, narrow }: Props) {
   const [s, dispatch] = useReducer(reduce, { lines: [], draft: '', busy: false, tokens: { in: 0, out: 0 } })
   const [text, setTextRaw] = useState(() => drafts.get(chat) ?? '')
   const [error, setError] = useState<string | null>(null)
@@ -328,8 +330,8 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
           </div>
         </div>
 
-        <div className="mx-auto flex w-full max-w-[68ch] shrink-0 flex-col gap-2 px-6 pb-6 text-read">
-          <div className="flex flex-wrap gap-2">
+        <div className={`mx-auto flex w-full max-w-[68ch] shrink-0 flex-col gap-2 text-read ${narrow ? 'px-3 pb-3' : 'px-6 pb-6'}`}>
+          <div className={narrow ? 'hidden' : 'flex flex-wrap gap-2'}>
             {quick(!!info?.lecture_id).map(([label, prompt]) => (
               <Button
                 key={label}
@@ -348,7 +350,7 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
             <textarea
               ref={input}
               value={text}
-              rows={3}
+              rows={narrow ? 2 : 3}
               aria-label="메시지"
               placeholder={info?.lecture_id ? '3번 슬라이드에서 헷갈리는 부분을 설명해줘' : '01회차와 02회차에서 if문 설명이 어떻게 다른지 알려줘'}
               className="resize-none bg-transparent px-3 py-2 text-base focus-visible:outline-none!"

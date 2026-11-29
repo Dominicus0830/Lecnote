@@ -1,6 +1,5 @@
 // 복습 화면: 오늘 복습할 카드를 한 장씩. Space로 답 보기, 1~4로 평가(다시/어려움/알맞음/쉬움), Z로 마지막 평가 되돌리기, Esc로 나가기. "다시" 카드는 10분 뒤에 다시 나온다
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { errText, getJson, postJson, type Card } from '@/lib/api'
 import { span } from '@/lib/format'
@@ -16,12 +15,10 @@ function pick(list: Card[], last: number | null, now: number) {
 
 export function Review({
   subjectId,
-  subjectName,
   exam,
   onBack,
 }: {
   subjectId: number
-  subjectName: string
   /** 시험 범위 몰아 복습: 복습 시각과 상관없이 범위 카드 전부, 다시가 아니면 이번 복습에서 뺀다 */
   exam?: { id: number; title: string }
   onBack: () => void
@@ -134,10 +131,6 @@ export function Review({
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
-        <Button variant="ghost" size="icon-sm" aria-label={`${subjectName} 과목으로 돌아가기`} onClick={onBack}>
-          <ArrowLeft strokeWidth={1.75} />
-        </Button>
-        <span className="text-muted-foreground">{subjectName}</span>
         <h1 className="truncate text-lg font-semibold">{exam ? `${exam.title} 범위 복습` : '복습'}</h1>
         {undoable != null && (
           <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" disabled={pending} onClick={undo}>

@@ -1,6 +1,5 @@
 // ④ 노트 리더: 왼쪽 슬라이드 목록, 가운데 슬라이드 + 정리/교정본/원문/차이(정리본은 Claude가 만듦), 오른쪽 영상 + 요약. J/K, Space, D, / 단축키
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -125,9 +124,9 @@ function Diff({ raw, corrected }: { raw: string; corrected: string }) {
 /** 슬라이드가 덮는 시각이면 true */
 const covers = (s: ReaderSlide, t: number) => t >= s.start_s && t < s.end_s
 
-type Props = { lecture: number; no: number | null; /** 정리본을 만들 대화의 과목 (없으면 못 만듦) */ subjectId: number | null; backLabel: string; onBack: () => void }
+type Props = { lecture: number; no: number | null; /** 정리본을 만들 대화의 과목 (없으면 못 만듦) */ subjectId: number | null; onBack: () => void }
 
-export function Reader({ lecture, no, subjectId, backLabel, onBack }: Props) {
+export function Reader({ lecture, no, subjectId, onBack }: Props) {
   const [data, setData] = useState<ReaderData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cur, setCur] = useState(0)
@@ -268,18 +267,11 @@ export function Reader({ lecture, no, subjectId, backLabel, onBack }: Props) {
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
-        <Button variant="ghost" size="icon-sm" aria-label={`${backLabel} 회차 목록으로`} onClick={onBack}>
-          <ArrowLeft strokeWidth={1.75} />
-        </Button>
-        <span className="shrink-0 text-muted-foreground">
-          {backLabel}
-          {no != null && (
-            <>
-              {' · '}
-              <span className="font-mono text-xs">{String(no).padStart(2, '0')}</span>회차
-            </>
-          )}
-        </span>
+        {no != null && (
+          <span className="shrink-0 text-muted-foreground">
+            <span className="font-mono text-xs">{String(no).padStart(2, '0')}</span>회차
+          </span>
+        )}
         <h1 className="truncate text-lg font-semibold">{data.title}</h1>
         <div className="ml-auto flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
           {digesting != null ? (
