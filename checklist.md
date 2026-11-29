@@ -252,4 +252,4 @@
 - [x] pdfium 찾기: LECNOTE_PDFIUM_DIR → 데이터 폴더/pdfium → daemon 옆
 - [x] 이 컴퓨터: %APPDATA%\lecnote\models → E:\...\lecnote\models 정션(모델 다시 받지 않음). 설치본은 새 데이터로 시작
 - [x] 설치 시험: 파일 5개(앱·daemon·MCP·pdfium·uninstall), daemon 1개, 모델 인식, pdfium 로드(24쪽), Claude Code 인식 확인. 단 Claude 앱 샌드박스 안이라 가상화된 위치에 설치돼 지움
-- [ ] 사용자가 Claude 밖에서 설치 + 모델 정션. ffmpeg·Claude Code는 따로 설치돼 있어야 함. 빌드에 target-cpu=native라 다른 PC에선 안 돌 수 있음
+- [x] 사용자가 Claude 밖에서 설치: 설치 폴더에서 실행·daemon 1개·pdfium·Claude Code·Canvas(자격 증명 관리자) 확인. 모델은 정션 대신 앱의 모델 받기로 C:에 받기로 함 ffmpeg·Claude Code는 따로 설치돼 있어야 함. 빌드에 target-cpu=native라 다른 PC에선 안 돌 수 있음
