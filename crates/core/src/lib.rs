@@ -268,12 +268,20 @@ impl Card {
         Some(fsrs::Memory { stability: self.stability?, difficulty: self.difficulty? })
     }
 
-    /// 평가 1~4를 누르면 각각 몇 초 뒤 다시 나오는지 (버튼에 표시)
-    pub fn preview(&self, now: i64) -> [i64; 4] {
+    /// 평가 1~4를 누르면 각각 몇 초 뒤 다시 나오는지 (버튼에 표시). cap = 시험 전날 0시(있으면 그때까지로 당김)
+    pub fn preview(&self, now: i64, cap: Option<i64>) -> [i64; 4] {
         let elapsed = self.last_review.map_or(0, |t| now - t);
-        [1, 2, 3, 4].map(|g| fsrs::schedule(self.memory(), elapsed, g).1)
+        [1, 2, 3, 4].map(|g| capped(now, fsrs::schedule(self.memory(), elapsed, g).1, cap))
     }
 }
+
+/// 다음 복습이 시험 전날 0시를 넘으면 그때로 당긴다 (전날에 한 번 더 보게)
+fn capped(now: i64, secs: i64, cap: Option<i64>) -> i64 {
+    cap.filter(|&c| c > now).map_or(secs, |c| secs.min(c - now))
+}
+
+/// 시험 날짜("YYYY-MM-DD", 현지) 전날 0시의 유닉스 초 (SQL 조각, ?는 날짜 식)
+const EXAM_EVE: &str = "CAST(strftime('%s', e.date, '-1 day', 'utc') AS INTEGER)";
 
 const CARD_COLS: &str = "SELECT c.id, c.subject_id, c.lecture_id, l.no, c.slide_no, c.kind, c.front, c.back, c.author, c.due,
     c.stability, c.difficulty, c.reps, c.lapses, c.last_review, c.concept FROM cards c LEFT JOIN lectures l ON l.id = c.lecture_id";
@@ -793,6 +801,7 @@ impl Store {
         let Some(c) = self.card(id)? else { return Ok(None) };
         let elapsed = c.last_review.map_or(0, |t| now - t);
         let (m, secs) = fsrs::schedule(c.memory(), elapsed, rating);
+        let secs = capped(now, secs, self.exam_cap(c.lecture_id, now)?);
         // 틀린 수는 하루 이상 지나 복습할 때 잊은 경우만 (같은 날 "다시"를 거듭 눌러도 한 번도 안 늘어남)
         let lapse = rating == 1 && c.memory().is_some() && elapsed >= 86_400;
         let due = now + secs;
@@ -1094,7 +1103,9 @@ impl Store {
             "INSERT INTO exams (subject_id, name, date, lectures, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![subject, name.trim(), date, serde_json::to_string(lectures).unwrap_or_default(), unix_now()],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        self.pull_before_exam(id, unix_now())?;
+        Ok(id)
     }
 
     pub fn update_exam(&self, id: i64, name: &str, date: Option<&str>, lectures: &[i64]) -> rusqlite::Result<()> {
@@ -1102,8 +1113,8 @@ impl Store {
             .execute(
                 "UPDATE exams SET name = ?2, date = ?3, lectures = ?4 WHERE id = ?1",
                 params![id, name.trim(), date, serde_json::to_string(lectures).unwrap_or_default()],
-            )
-            .map(|_| ())
+            )?;
+        self.pull_before_exam(id, unix_now()).map(|_| ())
     }
 
     pub fn delete_exam(&self, id: i64) -> rusqlite::Result<()> {
@@ -1146,6 +1157,34 @@ impl Store {
             ))?
             .query_map([exam], card_row)?
             .collect()
+    }
+
+    /// 회차가 범위에 든 가장 가까운 시험의 전날 0시(현지). 이미 전날이거나 지난 시험은 빼고
+    pub fn exam_cap(&self, lecture: Option<i64>, now: i64) -> rusqlite::Result<Option<i64>> {
+        let Some(l) = lecture else { return Ok(None) };
+        self.conn.query_row(
+            &format!("SELECT MIN({EXAM_EVE}) FROM exams e WHERE e.date LIKE '____-__-__' AND ?1 IN (SELECT value FROM json_each(e.lectures)) AND {EXAM_EVE} > ?2"),
+            params![l, now],
+            |r| r.get(0),
+        )
+    }
+
+    /// 시험을 만들거나 고치면: 범위 카드 중 다음 복습이 시험 뒤로 잡힌 것을 전날 0시로 당긴다 (새 카드는 이미 오늘이라 그대로)
+    fn pull_before_exam(&self, exam: i64, now: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            &format!(
+                "UPDATE cards SET due = (SELECT {EXAM_EVE} FROM exams e WHERE e.id = ?1)
+                 WHERE reps > 0 AND lecture_id IN (SELECT value FROM json_each((SELECT lectures FROM exams WHERE id = ?1)))
+                   AND due > (SELECT {EXAM_EVE} FROM exams e WHERE e.id = ?1 AND e.date LIKE '____-__-__' AND {EXAM_EVE} > ?2)"
+            ),
+            params![exam, now],
+        )
+    }
+
+    /// 날짜가 남은 모든 시험에 pull_before_exam (daemon 시작 때)
+    pub fn pull_before_exams(&self, now: i64) -> rusqlite::Result<usize> {
+        let ids: Vec<i64> = self.conn.prepare("SELECT id FROM exams WHERE date IS NOT NULL")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        ids.into_iter().map(|id| self.pull_before_exam(id, now)).sum()
     }
 
     /// 시험 범위의 문항 전부 (회차·퀴즈 순서)
@@ -1564,7 +1603,7 @@ mod tests {
         assert_eq!((c.reps, c.lapses), (1, 0), "처음 보는 카드의 다시는 틀린 수가 아님");
         s.review_card(ids[0], 1, now + 3 * 86_400).unwrap();
         assert_eq!(s.card(ids[0]).unwrap().unwrap().lapses, 1, "복습 단계에서 잊으면 틀린 수");
-        assert!(c.preview(now + 600)[0] == fsrs::RELEARN_SECS);
+        assert!(c.preview(now + 600, None)[0] == fsrs::RELEARN_SECS);
         assert!(s.edit_card(ids[1], "포인터란?", "").is_err(), "고칠 때도 중복 금지");
         s.conn.execute("DELETE FROM subjects WHERE id = ?1", [subj]).unwrap();
         assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM reviews", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -1761,6 +1800,40 @@ mod tests {
         assert_eq!(s.exam_cards(mid).unwrap().len(), 2, "범위를 바꾸면 카드도 바뀐다");
         s.delete_exam(mid).unwrap();
         assert_eq!(s.note(n).unwrap().unwrap().exam_id, None, "시험을 지워도 자료는 남는다");
+    }
+
+    #[test]
+    fn exam_pulls_reviews_before_eve() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let subj = s.ensure_subject("자료구조").unwrap();
+        let l1 = s.upsert_lecture("1주차", "a.mp4", "h1", "video").unwrap();
+        let l2 = s.upsert_lecture("2주차", "b.mp4", "h2", "video").unwrap();
+        s.set_subject(l1, Some("자료구조")).unwrap();
+        s.set_subject(l2, Some("자료구조")).unwrap();
+        let card = |f: &str, l: i64| NewCard { kind: "qa".into(), front: f.into(), back: "답".into(), lecture_id: Some(l), slide_no: None, concept: None };
+        let ids = s.add_cards(subj, "claude", &[card("범위 안", l1), card("범위 밖", l2), card("쉬운 카드", l1)]).unwrap();
+        let now = unix_now();
+        // 시험은 오늘부터 5일 뒤 (현지 날짜), 전날 0시 = eve
+        let date: String = s.conn.query_row("SELECT date('now', 'localtime', '+5 day')", [], |r| r.get(0)).unwrap();
+        let eve: i64 = s.conn.query_row("SELECT CAST(strftime('%s', ?1, '-1 day', 'utc') AS INTEGER)", [&date], |r| r.get(0)).unwrap();
+        // 시험 전에 이미 '쉬움'으로 먼 날로 잡힌 카드 → 시험을 만들면 전날로 당겨진다
+        let far = s.review_card(ids[2], 4, now).unwrap().unwrap();
+        assert!(far > eve);
+        s.add_exam(subj, "중간고사", Some(&date), &[l1]).unwrap();
+        assert_eq!(s.card(ids[2]).unwrap().unwrap().due, eve, "시험을 만들면 범위 카드의 먼 복습을 전날로");
+        s.conn.execute("UPDATE cards SET due = ?2 WHERE id = ?1", params![ids[2], eve + 86_400 * 9]).unwrap();
+        assert_eq!(s.pull_before_exams(now).unwrap(), 1, "켤 때 다시 맞춘다");
+        assert_eq!(s.card(ids[2]).unwrap().unwrap().due, eve);
+        assert_eq!(s.exam_cap(Some(l1), now).unwrap(), Some(eve));
+        assert_eq!(s.exam_cap(Some(l2), now).unwrap(), None, "범위 밖 회차");
+        assert_eq!(s.exam_cap(Some(l1), eve).unwrap(), None, "전날이 되면 더 당기지 않는다");
+        let due = s.review_card(ids[0], 4, now).unwrap().unwrap();
+        assert_eq!(due, eve, "쉬움(며칠 뒤)도 시험 전날을 넘지 않는다");
+        let again = s.review_card(ids[0], 1, now).unwrap().unwrap();
+        assert_eq!(again - now, fsrs::RELEARN_SECS, "다시(10분)는 그대로");
+        assert!(s.review_card(ids[1], 4, now).unwrap().unwrap() > eve, "범위 밖은 그대로");
+        let c = s.card(ids[0]).unwrap().unwrap();
+        assert!(c.preview(now, Some(eve)).iter().all(|&x| now + x <= eve), "버튼 간격도 전날까지");
     }
 
     #[test]

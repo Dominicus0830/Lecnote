@@ -180,7 +180,7 @@ export default function App() {
           Canvas
         </button>
       </nav>
-      {panel && onSubjectPage && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} onCollapse={() => setPanelOpen(false)} />}
+      {panel && onSubjectPage && <Sidebar subjects={subjects} unassigned={unassigned} sel={cur} onSelect={select} onCreated={created} onDeleted={load} onCollapse={() => setPanelOpen(false)} />}
       <main className="flex min-w-0 flex-1 flex-col">
         {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
         {error && (

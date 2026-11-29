@@ -68,7 +68,7 @@ function ExamDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{initial.name ? '시험 고치기' : '시험 추가'}</DialogTitle>
-          <DialogDescription>범위 회차의 카드·문항·학습 자료를 이 시험 기준으로 모읍니다.</DialogDescription>
+          <DialogDescription>범위 회차의 카드·문항·학습 자료를 이 시험 기준으로 모읍니다. 날짜를 넣으면 범위 카드의 다음 복습이 시험 전날을 넘지 않게 당겨집니다.</DialogDescription>
         </DialogHeader>
         <label className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">이름</span>

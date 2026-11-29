@@ -3,13 +3,13 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Menu, Pencil, Plus, Trash2 } from 'lucide-react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { del, errText, isTauri, patchJson, type Chat, type Lecture, type Subject as SubjectT } from '@/lib/api'
+import { errText, isTauri, patchJson, type Chat, type Lecture, type Subject as SubjectT } from '@/lib/api'
 import { day, hms } from '@/lib/format'
 import { AddLecture } from './AddLecture'
+import { DeleteSubjectDialog } from './Sidebar'
 import { Cards } from './Cards'
 import { CanvasTab } from './CanvasTab'
 import { Exams } from './Exams'
@@ -418,56 +418,16 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
               onOpen(l, job)
             }}
           />
-          <Dialog open={deleting} onOpenChange={setDeleting}>
-            <DialogContent className="sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>{subject.name} 과목을 삭제할까요?</DialogTitle>
-                <DialogDescription>
-                  {lectures.length > 0 ? (
-                    <>
-                      회차 <span className="font-mono">{lectures.length}</span>개와 노트는 지워지지 않고 "과목 없음"으로 옮겨집니다.
-                    </>
-                  ) : (
-                    '이 과목에는 회차가 없습니다.'
-                  )}
-                  {!!chats?.length && (
-                    <>
-                      {' '}
-                      학습 대화 <span className="font-mono">{chats?.length}</span>개는 함께 지워집니다.
-                    </>
-                  )}
-                  {subject.cards > 0 && (
-                    <>
-                      {' '}
-                      암기 카드 <span className="font-mono">{subject.cards}</span>장과 복습 기록도 함께 지워집니다.
-                    </>
-                  )}
-                </DialogDescription>
-              </DialogHeader>
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setDeleting(false)}>
-                  취소
-                </Button>
-                <Button
-                  variant="destructive"
-                  onClick={() =>
-                    del(`/subjects/${subject.id}`).then(
-                      () => {
-                        setDeleting(false)
-                        onChanged()
-                      },
-                      (e) => {
-                        setDeleting(false)
-                        setError(errText(e))
-                      },
-                    )
-                  }
-                >
-                  과목 삭제
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+          <DeleteSubjectDialog
+            key={subject.id}
+            subject={subject}
+            open={deleting}
+            onClose={() => setDeleting(false)}
+            onDeleted={() => {
+              setDeleting(false)
+              onChanged()
+            }}
+          />
         </>
       )}
       </div>

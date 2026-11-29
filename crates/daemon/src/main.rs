@@ -75,7 +75,12 @@ async fn main() {
         });
     }
 
-    let store = Arc::new(Mutex::new(Store::open(&db).expect("DB 열기 실패")));
+    let store = Store::open(&db).expect("DB 열기 실패");
+    // 시험 전날 당기기는 시험을 만들거나 고칠 때 하므로, 그 기능 전에 만든 시험과 그 뒤 복습으로 밀린 카드도 켤 때 한 번 맞춘다
+    if let Err(e) = store.pull_before_exams(lecnote_core::unix_now()) {
+        eprintln!("[daemon] 시험 전날 당기기 실패: {e}");
+    }
+    let store = Arc::new(Mutex::new(store));
     let app = App { token: Arc::new(token.clone()), chats: chat::Chats::new(store.clone()), store, queue: qtx, bus };
     let router = Router::new()
         .route("/jobs", post(create_job))

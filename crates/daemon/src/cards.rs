@@ -67,15 +67,23 @@ pub struct CardOut {
 
 pub async fn list(State(app): State<App>, Query(q): Query<ListQ>) -> Res<Json<Vec<CardOut>>> {
     let now = unix_now();
-    let cards = app.store.lock().unwrap().cards(q.subject, q.due == 1).map_err(ise)?;
-    Ok(Json(cards.into_iter().map(|c| CardOut { preview: (q.due == 1).then(|| c.preview(now)), card: c }).collect()))
+    let s = app.store.lock().unwrap();
+    let cards = s.cards(q.subject, q.due == 1).map_err(ise)?;
+    // 간격 미리보기는 복습 목록에만. 시험 범위 카드는 시험 전날까지로 당긴 간격
+    let out = cards
+        .into_iter()
+        .map(|c| Ok(CardOut { preview: if q.due == 1 { Some(c.preview(now, s.exam_cap(c.lecture_id, now).map_err(ise)?)) } else { None }, card: c }))
+        .collect::<Res<Vec<_>>>()?;
+    Ok(Json(out))
 }
 
 /// 시험 범위 카드 전부 + 버튼별 다음 간격 (몰아 복습: 복습 시각과 상관없이)
 pub async fn exam_cards(State(app): State<App>, Path(exam): Path<i64>) -> Res<Json<Vec<CardOut>>> {
     let now = unix_now();
-    let cards = app.store.lock().unwrap().exam_cards(exam).map_err(ise)?;
-    Ok(Json(cards.into_iter().map(|c| CardOut { preview: Some(c.preview(now)), card: c }).collect()))
+    let s = app.store.lock().unwrap();
+    let cards = s.exam_cards(exam).map_err(ise)?;
+    let out = cards.into_iter().map(|c| Ok(CardOut { preview: Some(c.preview(now, s.exam_cap(c.lecture_id, now).map_err(ise)?)), card: c })).collect::<Res<Vec<_>>>()?;
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
