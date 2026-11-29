@@ -88,6 +88,16 @@ type Props = { lecture: Lecture; job: number; onRetry: (job: number) => void; on
 export function Processing({ lecture, job, onRetry, onRead }: Props) {
   const [s, dispatch] = useReducer(reduce, undefined, init)
   const [now, setNow] = useState(() => Date.now())
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  // 음성 인식 중이면 whisper가 다음 확인 때 멈춘다. 끝나면 작업이 "취소했습니다." 에러로 와서 다시 시도 버튼이 보인다
+  const cancel = () => {
+    setCancelling(true)
+    postJson(`/jobs/${job}/cancel`, {}).catch((e) => {
+      setCancelling(false)
+      setCancelError(`취소하지 못했습니다. ${errText(e)}`)
+    })
+  }
 
   useEffect(() => watchJob(job, dispatch), [job])
   // 진행 중인 단계의 경과 시간 표시용 1초 갱신
@@ -110,8 +120,14 @@ export function Processing({ lecture, job, onRetry, onRead }: Props) {
   return (
     <div className="flex max-w-3xl flex-col gap-6 p-6">
       <div className="flex items-center gap-2">
-        <h1 className="truncate text-xl font-semibold">{lecture.title}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-xl font-semibold">{lecture.title}</h1>
+        {!s.done && !s.error && (
+          <Button variant="outline" size="sm" disabled={cancelling} onClick={cancel}>
+            {cancelling ? '취소하는 중' : '처리 취소'}
+          </Button>
+        )}
       </div>
+      {cancelError && <p className="text-destructive">{cancelError}</p>}
 
       <ol className="flex flex-col">
         {keys.map((k) => {

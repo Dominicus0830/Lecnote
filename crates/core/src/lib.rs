@@ -444,6 +444,18 @@ pub struct CanvasItem {
     pub local_path: Option<String>,
 }
 
+/// 끝난 처리 작업 한 줄. status: done | error | cancelled
+#[derive(Debug, Serialize)]
+pub struct JobRow {
+    pub id: i64,
+    pub lecture_id: i64,
+    pub title: String,
+    pub status: String,
+    pub error: Option<String>,
+    /// 끝난 시각 (DB 현지 아님: UTC "YYYY-MM-DD HH:MM:SS")
+    pub updated_at: String,
+}
+
 /// 대시보드 최근 공지 한 줄
 #[derive(Debug, Serialize)]
 pub struct Announcement {
@@ -1268,6 +1280,11 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 이전 처리 결과(발화)가 남아 있나. 다시 처리하다 취소하면 이전 결과로 돌아간다
+    pub fn lecture_has_result(&self, id: i64) -> rusqlite::Result<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM segments WHERE lecture_id = ?1)", [id], |r| r.get(0))
+    }
+
     pub fn set_lecture_status(&self, id: i64, status: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE lectures SET status = ?1 WHERE id = ?2", params![status, id]).map(|_| ())
     }
@@ -1276,6 +1293,17 @@ impl Store {
     pub fn add_job(&self, lecture_id: i64, spec: &str) -> rusqlite::Result<i64> {
         self.conn.execute("INSERT INTO jobs (lecture_id, status, spec) VALUES (?1, 'queued', ?2)", params![lecture_id, spec])?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 끝난 작업 (완료·실패·취소), 최근 먼저. 오른쪽 패널의 "끝남" 목록
+    pub fn recent_jobs(&self, limit: i64) -> rusqlite::Result<Vec<JobRow>> {
+        self.conn
+            .prepare(
+                "SELECT j.id, j.lecture_id, l.title, j.status, j.error, j.updated_at FROM jobs j JOIN lectures l ON l.id = j.lecture_id
+                 WHERE j.status IN ('done', 'error', 'cancelled') ORDER BY j.updated_at DESC, j.id DESC LIMIT ?1",
+            )?
+            .query_map([limit], |r| Ok(JobRow { id: r.get(0)?, lecture_id: r.get(1)?, title: r.get(2)?, status: r.get(3)?, error: r.get(4)?, updated_at: r.get(5)? }))?
+            .collect()
     }
 
     /// (상태, 에러). daemon 재시작으로 메모리 상태가 없을 때 쓴다.
@@ -1800,6 +1828,24 @@ mod tests {
         assert_eq!(s.exam_cards(mid).unwrap().len(), 2, "범위를 바꾸면 카드도 바뀐다");
         s.delete_exam(mid).unwrap();
         assert_eq!(s.note(n).unwrap().unwrap().exam_id, None, "시험을 지워도 자료는 남는다");
+    }
+
+    #[test]
+    fn recent_jobs_only_finished() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let l = s.upsert_lecture("1주차", "a.mp4", "h1", "video").unwrap();
+        let (a, b, c, d) = (s.add_job(l, "{}").unwrap(), s.add_job(l, "{}").unwrap(), s.add_job(l, "{}").unwrap(), s.add_job(l, "{}").unwrap());
+        s.set_job(a, "done", None).unwrap();
+        s.set_job(b, "error", Some("모델 없음")).unwrap();
+        s.set_job(c, "cancelled", None).unwrap();
+        s.set_job(d, "running", None).unwrap();
+        let r = s.recent_jobs(10).unwrap();
+        let mut ids: Vec<i64> = r.iter().map(|j| j.id).collect();
+        ids.sort();
+        assert_eq!(ids, [a, b, c], "실행 중은 빠진다");
+        assert_eq!(r.iter().find(|j| j.id == b).unwrap().error.as_deref(), Some("모델 없음"));
+        assert_eq!(r[0].title, "1주차");
+        assert_eq!(s.recent_jobs(1).unwrap().len(), 1);
     }
 
     #[test]

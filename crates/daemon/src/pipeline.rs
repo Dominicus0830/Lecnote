@@ -90,7 +90,12 @@ pub struct Bus {
     pub last: Arc<Mutex<HashMap<i64, Ev>>>,
     pub hist: Arc<Mutex<HashMap<i64, Vec<Ev>>>>,
     seq: Arc<std::sync::atomic::AtomicU64>,
+    /// 취소를 요청한 작업 (대기 중이면 꺼낼 때 건너뛰고, 실행 중이면 음성 인식·단계 사이에서 멈춘다)
+    pub cancel: Arc<Mutex<std::collections::HashSet<i64>>>,
 }
+
+/// 취소로 끝난 작업의 에러 문구 (작업 스레드가 상태를 cancelled로 적을 때 이 문구로 가린다)
+pub const CANCELLED: &str = "취소했습니다.";
 
 /// 이력 압축: 진행률은 단계마다 최신 1개, 인식 문장은 최근 5개. 나머지(시작/끝/캐시/에러)는 전부.
 fn push_hist(v: &mut Vec<Ev>, ev: Ev) {
@@ -115,7 +120,12 @@ impl Bus {
             last: Default::default(),
             hist: Default::default(),
             seq: Default::default(),
+            cancel: Default::default(),
         }
+    }
+
+    pub fn cancelled(&self, job: i64) -> bool {
+        self.cancel.lock().unwrap().contains(&job)
     }
 
     pub fn emit(&self, job: i64, stage: &'static str, state: &'static str, pct: f32, msg: impl Into<String>) {
@@ -174,6 +184,9 @@ impl Worker {
             None => None,
         };
 
+        if bus.cancelled(job) {
+            return Err(CANCELLED.into());
+        }
         let stt_key = key(&[&hash, &range, &file_tag(&spec.model), &spec.beam.to_string(), &spec.lang, glossary.as_deref().unwrap_or("")]);
         let slides_key = key(&[&hash, &range, &format!("{:?}", spec.crop), &spec.thr.to_string(), &spec.stable.to_string(), &spec.sim.to_string()]);
 
@@ -215,6 +228,10 @@ impl Worker {
                         move |p| b2.emit(job2, "stt", "progress", p as f32, ""),
                         // 처리 중 화면의 "인식된 문장 최근 5줄" (PROMPT 5.2 ③). pct 자리에 시작 초.
                         move |ms, text| b3.emit(job2, "stt", "segment", ms as f32 / 1000.0, text),
+                        {
+                            let b4 = bus.clone();
+                            move || b4.cancelled(job2)
+                        },
                     )
                     .map_err(|x| e(&x))?;
                 cache.put("stt", &stt_key, &s).map_err(|x| e(&x))?;
@@ -252,6 +269,10 @@ impl Worker {
             });
             (a.join().expect("stt 스레드 패닉"), b.join().expect("slides 스레드 패닉"))
         });
+        // 음성 인식이 취소로 멈췄으면 whisper 에러 대신 취소로 알린다
+        if bus.cancelled(job) {
+            return Err(CANCELLED.into());
+        }
         let (segs, slides) = (segs?, slides?);
 
         // PDF 매칭: 슬라이드 결과 + PDF 내용이 키. 슬라이드 설정이 바뀌면 같이 다시 돈다.
@@ -283,6 +304,9 @@ impl Worker {
                     }
                     let mut m: MatchOut = Vec::new();
                     for (k, th) in sl.thumbs.iter().enumerate() {
+                        if bus.cancelled(job) {
+                            return Err(CANCELLED.into());
+                        }
                         let arr: &[u8; 4096] = th.as_slice().try_into().map_err(|_| "썸네일 크기 오류".to_string())?;
                         m.push(
                             best_match(arr, &cands)

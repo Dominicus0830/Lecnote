@@ -46,6 +46,7 @@ impl Stt {
 
     /// `pcm`: 16kHz mono f32. `beam`: 1이면 greedy. `on_progress`: 0~100.
     /// `on_segment`: 세그먼트가 확정될 때마다 (시작ms, 본문). 처리 중 화면의 실시간 문장용.
+    /// `should_abort`: true를 돌려주면 인식을 멈추고 에러로 끝난다 (작업 취소).
     // 'static 제약: whisper가 C 콜백으로 클로저를 들고 있으므로 빌린 값을 캡처할 수 없다.
     pub fn transcribe(
         &self,
@@ -55,6 +56,7 @@ impl Stt {
         initial_prompt: Option<&str>,
         on_progress: impl FnMut(i32) + 'static,
         mut on_segment: impl FnMut(i64, String) + 'static,
+        should_abort: impl FnMut() -> bool + 'static,
     ) -> Result<Vec<Segment>, WhisperError> {
         // state는 호출마다 새로 만든다. 모델 가중치는 ctx에 있어서 재로드 없음.
         let mut state = self.ctx.create_state()?;
@@ -74,6 +76,7 @@ impl Stt {
         fp.set_print_timestamps(false);
         fp.set_print_special(false);
         fp.set_progress_callback_safe(on_progress);
+        fp.set_abort_callback_safe(should_abort);
         fp.set_segment_callback_safe_lossy(move |d: whisper_rs::SegmentCallbackData| {
             on_segment(d.start_timestamp * 10, d.text.trim().to_owned())
         });

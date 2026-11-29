@@ -21,7 +21,7 @@ use axum::{
     routing::{get, patch, post},
 };
 use lecnote_core::{DbError, Store, file_hash, home};
-use pipeline::{Bus, Ev, JobSpec, Worker};
+use pipeline::{Bus, CANCELLED, Ev, JobSpec, Worker};
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, mpsc};
@@ -56,6 +56,14 @@ async fn main() {
             let mut store = Store::open(&db).expect("DB 열기 실패");
             let mut w = Worker::new(bus.clone());
             for (job, lecture, spec) in qrx {
+                // 대기 중에 취소한 작업은 꺼내자마자 끝낸다
+                if bus.cancelled(job) {
+                    let _ = store.set_job(job, "cancelled", None);
+                    let _ = store.set_lecture_status(lecture, after_cancel(&store, lecture));
+                    bus.emit(job, "job", "error", 0.0, CANCELLED);
+                    bus.cancel.lock().unwrap().remove(&job);
+                    continue;
+                }
                 let _ = store.set_job(job, "running", None);
                 let _ = store.set_lecture_status(lecture, "processing");
                 match w.run(&mut store, job, lecture, &spec) {
@@ -64,6 +72,11 @@ async fn main() {
                         let _ = store.set_lecture_status(lecture, "ready");
                         bus.emit(job, "job", "done", 100.0, "");
                     }
+                    Err(_) if bus.cancelled(job) => {
+                        let _ = store.set_job(job, "cancelled", None);
+                        let _ = store.set_lecture_status(lecture, after_cancel(&store, lecture));
+                        bus.emit(job, "job", "error", 0.0, CANCELLED);
+                    }
                     Err(err) => {
                         eprintln!("[job {job}] 실패: {err}");
                         let _ = store.set_job(job, "error", Some(&err));
@@ -71,6 +84,7 @@ async fn main() {
                         bus.emit(job, "job", "error", 0.0, err);
                     }
                 }
+                bus.cancel.lock().unwrap().remove(&job);
             }
         });
     }
@@ -87,6 +101,8 @@ async fn main() {
         .route("/jobs/{id}", get(job_status))
         .route("/jobs/{id}/events", get(job_events))
         .route("/jobs/{id}/retry", post(retry_job))
+        .route("/jobs/{id}/cancel", post(cancel_job))
+        .route("/jobs/recent", get(recent_jobs))
         .route("/lectures", get(api::lectures))
         .route("/lectures/{id}", get(lecture_summary))
         .route("/lectures/{id}/outline", get(api::outline))
@@ -195,6 +211,35 @@ async fn retry_job(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<V
     create_job(State(app), Json(spec)).await
 }
 
+/// 취소한 뒤 회차 상태: 이전 처리 결과가 있으면 그대로 읽을 수 있게 ready, 처음 처리였으면 error(다시 시도)
+fn after_cancel(store: &Store, lecture: i64) -> &'static str {
+    if store.lecture_has_result(lecture).unwrap_or(false) { "ready" } else { "error" }
+}
+
+/// 처리 취소: 대기 중이면 꺼낼 때 건너뛰고, 실행 중이면 음성 인식·단계 사이에서 멈춘다. 이미 끝난 작업은 409
+async fn cancel_job(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, (StatusCode, String)> {
+    let row = app.store.lock().unwrap().job_row(id).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    match row {
+        None => Err((StatusCode::NOT_FOUND, "작업 없음".into())),
+        Some((s, _)) if s == "queued" || s == "running" => {
+            app.bus.cancel.lock().unwrap().insert(id);
+            Ok(Json(json!({ "id": id })))
+        }
+        Some(_) => Err((StatusCode::CONFLICT, "이미 끝난 작업입니다.".into())),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RecentQ {
+    limit: Option<i64>,
+}
+
+/// 끝난 작업 (완료·실패·취소) 최근 먼저. 기본 10개, 최대 50
+async fn recent_jobs(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<RecentQ>) -> Result<Json<Vec<lecnote_core::JobRow>>, (StatusCode, String)> {
+    let r = app.store.lock().unwrap().recent_jobs(q.limit.unwrap_or(10).clamp(1, 50)).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    Ok(Json(r))
+}
+
 /// 미디어 길이(초). ffprobe 컨테이너 메타데이터만 읽어서 1시간 영상도 수십 ms.
 fn probe_duration(p: &std::path::Path) -> Option<f64> {
     let out = std::process::Command::new("ffprobe")
@@ -215,6 +260,7 @@ fn current(app: &App, id: i64) -> Option<Ev> {
     let (state, msg) = match status.as_str() {
         "done" => ("done", String::new()),
         "error" => ("error", error.unwrap_or_default()),
+        "cancelled" => ("error", CANCELLED.to_string()),
         _ => ("error", "daemon이 처리 도중 종료되어 중단되었습니다.".to_string()),
     };
     Some(Ev { job: id, stage: "job", state, pct: 0.0, msg, t: 0, seq: 0 })

@@ -256,6 +256,8 @@ export type CanvasItem = {
   local_path: string | null
 }
 /** 캘린더 한 칸: exam은 at = "YYYY-MM-DD"(현지), assignment(마감)·event(Canvas 일정)는 ISO(UTC). id = 시험 id 또는 Canvas id */
+/** 끝난 처리 작업. status: done | error | cancelled, updated_at은 UTC "YYYY-MM-DD HH:MM:SS" */
+export type JobRow = { id: number; lecture_id: number; title: string; status: 'done' | 'error' | 'cancelled'; error: string | null; updated_at: string }
 export type CalEvent = { subject_id: number; subject: string; kind: 'exam' | 'assignment' | 'event'; title: string; at: string; id: number }
 /** 대시보드 최근 공지 (preview = 본문 앞 200자) */
 export type Announcement = { subject_id: number; subject: string; canvas_id: number; title: string; preview: string; at: string | null }

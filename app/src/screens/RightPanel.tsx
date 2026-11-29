@@ -1,7 +1,7 @@
-// 오른쪽 패널(Claude Desktop의 정보 칸): 화면마다 맞는 정보 + 맨 아래 진행 중인 작업(처리 중 회차, 답하는 중 대화 멈추기)
+// 오른쪽 패널(Claude Desktop의 정보 칸): 화면마다 맞는 정보 + 맨 아래 진행 중인 작업(처리 취소, 답 멈추기, 끝난 작업)
 import { useEffect, useState } from 'react'
-import { Columns2, Plus } from 'lucide-react'
-import { errText, getJson, postJson, type Chat, type Lecture, type Note, type Subject } from '@/lib/api'
+import { ChevronRight, Columns2, Plus } from 'lucide-react'
+import { errText, getJson, postJson, type Chat, type JobRow, type Lecture, type Note, type Subject } from '@/lib/api'
 import { when } from '@/lib/format'
 import { Notices, Soon } from './Dashboard'
 import type { Tab } from './Subject'
@@ -74,23 +74,42 @@ function LectureNotes({ subjectId, lectureId, onBeside }: { subjectId: number; l
   )
 }
 
-/** 맨 아래: 처리 중인 회차(전 과목), 답하는 중인 대화(지금 과목) */
+/** 맨 아래: 처리 중인 회차(전 과목, 취소), 답하는 중인 대화(지금 과목, 멈추기), 끝난 작업(완료·실패·취소, 펼치기) */
 function Jobs({ lectures, chats, onOpenLecture, onOpenChat }: { lectures: Lecture[]; chats: Chat[] | null; onOpenLecture: (l: Lecture) => void; onOpenChat: (id: number) => void }) {
   const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<JobRow[]>([])
+  const [showDone, setShowDone] = useState(false)
   const running = lectures.filter((l) => (l.status === 'processing' || l.status === 'new') && l.last_job != null)
-  const failed = lectures.filter((l) => l.status === 'error')
   const busy = (chats ?? []).filter((c) => c.busy)
+  // 처리 중인 작업 수가 바뀌면(끝났거나 새로 시작) 끝난 목록도 다시 읽는다
+  useEffect(() => {
+    getJson<JobRow[]>('/jobs/recent?limit=10').then(setDone, () => {})
+  }, [running.length])
+  const failed = done.filter((j) => j.status === 'error').length
+  const stopBtn = (label: string, run: () => Promise<unknown>) => (
+    <button
+      aria-label={label}
+      title={label}
+      className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+      onClick={() => run().catch((e) => setError(`${label}하지 못했습니다. ${errText(e)}`))}
+    >
+      <span className="block size-2 rounded-[1px] bg-current" />
+    </button>
+  )
   return (
-    <section className="border-t px-4 pt-3 pb-4">
+    <section className="max-h-[50%] overflow-auto border-t px-4 pt-3 pb-4">
       <h3 className={head}>
         진행 중인 작업 <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">{running.length + busy.length}</span>
       </h3>
       {running.length + busy.length === 0 && <p className="px-2 text-xs text-muted-foreground">진행 중인 작업이 없습니다.</p>}
       {running.map((l) => (
-        <button key={`l${l.id}`} className={item} onClick={() => onOpenLecture(l)}>
-          <span className="min-w-0 flex-1 truncate">{l.title}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">처리 중</span>
-        </button>
+        <div key={`l${l.id}`} className="flex items-center">
+          <button className={item} onClick={() => onOpenLecture(l)}>
+            <span className="min-w-0 flex-1 truncate">{l.title}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{l.status === 'new' ? '대기' : '처리 중'}</span>
+          </button>
+          {stopBtn('처리 취소', () => postJson(`/jobs/${l.last_job}/cancel`, {}))}
+        </div>
       ))}
       {busy.map((c) => (
         <div key={`c${c.id}`} className="flex items-center">
@@ -98,21 +117,31 @@ function Jobs({ lectures, chats, onOpenLecture, onOpenChat }: { lectures: Lectur
             <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
             <span className="shrink-0 text-xs text-muted-foreground">Claude 답하는 중</span>
           </button>
-          <button
-            aria-label={`${c.title || '새 대화'} 답 멈추기`}
-            title="멈추기"
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={() => postJson(`/chats/${c.id}/stop`, {}).catch((e) => setError(`멈추지 못했습니다. ${errText(e)}`))}
-          >
-            <span className="block size-2 rounded-[1px] bg-current" />
-          </button>
+          {stopBtn('답 멈추기', () => postJson(`/chats/${c.id}/stop`, {}))}
         </div>
       ))}
-      {failed.length > 0 && (
-        <p className="px-2 pt-1 text-xs text-destructive">
-          처리 실패 <span className="font-mono">{failed.length}</span>개: {failed.map((l) => l.title).join(', ')}
-        </p>
+      {done.length > 0 && (
+        <button className={item + ' mt-1 text-xs text-muted-foreground'} aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
+          <ChevronRight className={`size-3.5 transition-transform ${showDone ? 'rotate-90' : ''}`} strokeWidth={1.75} />
+          끝남 <span className="font-mono">{done.length}</span>개
+          {failed > 0 && (
+            <span className="text-destructive">
+              {' '}
+              · 실패 <span className="font-mono">{failed}</span>개
+            </span>
+          )}
+        </button>
       )}
+      {showDone &&
+        done.map((j) => {
+          const l = lectures.find((x) => x.id === j.lecture_id)
+          return (
+            <button key={j.id} className={item + ' text-xs'} disabled={!l} title={j.error ?? undefined} onClick={() => l && onOpenLecture(l)}>
+              <span className="min-w-0 flex-1 truncate">{j.title}</span>
+              <span className={`shrink-0 ${j.status === 'error' ? 'text-destructive' : 'text-muted-foreground'}`}>{j.status === 'done' ? '완료' : j.status === 'cancelled' ? '취소' : '실패'}</span>
+            </button>
+          )
+        })}
       {error && <p className="px-2 pt-1 text-xs text-destructive">{error}</p>}
     </section>
   )
