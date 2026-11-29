@@ -128,8 +128,9 @@ section + section { margin-top: 32px; }
 .panes.overlay { position: absolute; inset: 0 0 0 auto; z-index: 25; box-shadow: var(--shadow); }
 .pcol { width: 400px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); }
 .panes.overlay .pcol { width: min(420px, 100vw); }
-.pgrp { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.pgrp + .pgrp { border-top: 1px solid var(--border); }
+.pgrp { flex: 1 1 0; min-height: 80px; display: flex; flex-direction: column; }
+.psplit { flex: 0 0 5px; cursor: row-resize; background: var(--border); background-clip: content-box; padding: 2px 0; }
+.psplit:hover { background-color: var(--primary); }
 .phead { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 4px 0 6px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .phead .ib { width: 28px; height: 28px; }
 .ptabs { display: flex; gap: 2px; flex: 1; min-width: 0; overflow: hidden; }
@@ -454,7 +455,9 @@ function closePane(id) { panes = panes.filter((p) => p.id !== id); layout() }
 
 /* 상태: 사이드바·오른쪽 패널을 펴 두고 싶은지(사용자가 고른 값). 실제로 펼지는 창 폭이 정한다 */
 const st = { view: 'dashboard', side: true, right: true, sideTemp: false, rightTemp: false }
-const SIDE = 264, INFO = 312, MAIN_MIN = 440, PANE_W = 400
+const SIDE = 264, INFO = 312, MAIN_MIN = 440, PANE_W = 400, MAX_STACK = 3
+/* 위아래 칸 높이 비율: 칸 맨 위 창 id → flex-grow (경계를 끌면 바뀜) */
+const grow = {}
 const L = {} // 마지막 배치 결과: 어느 쪽이 겹쳐 열리는지
 
 /* 폭이 모자라면 이 순서로 양보: 옆 창 열을 탭으로 접기 → 오른쪽 패널 겹치기 → 사이드바 겹치기 → 옆 창도 겹치기 */
@@ -470,8 +473,11 @@ function layout() {
     else if (side) side = false
     else { paneOverlay = n > 0; break }
   }
-  // 넘친 열은 마지막으로 보이는 열의 아래쪽 묶음에 탭으로
-  while (cols.length > Math.max(n, 1)) { const extra = cols.pop(); cols[cols.length - 1].at(-1).push(...extra.flat()) }
+  // 넘친 열은 마지막으로 보이는 열 아래에 칸으로 쌓는다(한 열에 MAX_STACK칸). 그래도 넘치면 맨 아래 칸의 탭으로
+  while (cols.length > Math.max(n, 1)) {
+    const extra = cols.pop(), last = cols[cols.length - 1]
+    for (const g of extra) (last.length < MAX_STACK ? last.push(g) : last.at(-1).push(...g))
+  }
   Object.assign(L, { sideOverlay: st.side && !side, rightOverlay: st.right && !info })
   const sideEl = $('#side'), rightEl = $('#right')
   sideEl.classList.toggle('overlay', !side)
@@ -484,7 +490,7 @@ function layout() {
   $('#tRight').setAttribute('aria-pressed', String(rightOpen))
   renderPanes(panes.length ? cols : [], paneOverlay)
   const shown = (side ? 1 : 0) + 1 + (info ? 1 : 0) + (paneOverlay ? 0 : cols.length)
-  const notes = [!side && '사이드바 겹침', !info && '오른쪽 겹침', paneOverlay && '옆 창 겹침', cols.some((c) => c.some((g) => g.length > 1)) && '옆 창 일부는 탭'].filter(Boolean)
+  const notes = [!side && '사이드바 겹침', !info && '오른쪽 겹침', paneOverlay && '옆 창 겹침', cols.some((c) => c.length > 1) && '옆 창 위아래', cols.some((c) => c.some((g) => g.length > 1)) && '옆 창 일부는 탭'].filter(Boolean)
   $('#mode').textContent = `${shown}단${notes.length ? ' · ' + notes.join(', ') : ''}`
 }
 function renderPanes(cols, overlay) {
@@ -499,12 +505,12 @@ function renderPanes(cols, overlay) {
           ? g.map((p) => `<button class="ptab ${p === on ? 'on' : ''}" data-tab="${p.id}"><span>${PANE[p.id]()[0]}</span><span class="x" data-close="${p.id}" aria-label="닫기">${icon('x')}</span></button>`).join('')
           : `<span class="ptab on" style="background:none;padding-left:4px;font-size:13px"><span>${title}</span></span>`
         const canStack = panes.indexOf(on) > 0 || on.stack
-        return `<div class="pgrp"><div class="phead"><div class="ptabs">${tabs}</div>
+        return `<div class="pgrp" data-g="${g[0].id}" style="flex:${grow[g[0].id] ?? 1} 1 0"><div class="phead"><div class="ptabs">${tabs}</div>
           ${canStack ? `<button class="ib" data-stack="${on.id}" title="${on.stack ? '옆 열로 떼기' : '위 창 아래로 붙이기'}" aria-label="${on.stack ? '옆 열로 떼기' : '위아래로 나누기'}">${icon(on.stack ? 'columns-2' : 'rows-2')}</button>` : ''}
           <button class="ib" data-close="${on.id}" aria-label="창 닫기">${icon('x')}</button></div>
           <div class="pbody">${body}</div></div>`
       })
-      .join('')}</div>`)
+      .join('<div class="psplit" role="separator" aria-orientation="horizontal" title="끌어서 높이 조절"></div>')}</div>`)
     .join('')
   lucide.createIcons()
 }
@@ -543,6 +549,21 @@ document.addEventListener('click', (e) => {
   if (sec) { const el = $('#' + sec.dataset.sec); el.hidden = !el.hidden; return }
   const b = e.target.closest('[data-go]')
   if (b) go(b.dataset.go)
+})
+/* 위아래 칸 경계 끌기: 위·아래 칸의 flex-grow를 픽셀 비율로 다시 나눈다 */
+document.addEventListener('pointerdown', (e) => {
+  const h = e.target.closest('.psplit')
+  if (!h) return
+  const a = h.previousElementSibling, b = h.nextElementSibling
+  const total = a.offsetHeight + b.offsetHeight, sum = (grow[a.dataset.g] ?? 1) + (grow[b.dataset.g] ?? 1), y0 = e.clientY, ha = a.offsetHeight
+  h.setPointerCapture(e.pointerId)
+  const move = (ev) => {
+    const top = Math.min(total - 80, Math.max(80, ha + ev.clientY - y0))
+    grow[a.dataset.g] = (sum * top) / total; grow[b.dataset.g] = sum - grow[a.dataset.g]
+    a.style.flexGrow = grow[a.dataset.g]; b.style.flexGrow = grow[b.dataset.g]
+  }
+  h.addEventListener('pointermove', move)
+  h.addEventListener('pointerup', () => h.removeEventListener('pointermove', move), { once: true })
 })
 $('#tSide').onclick = toggleSide
 $('#tRight').onclick = toggleRight
