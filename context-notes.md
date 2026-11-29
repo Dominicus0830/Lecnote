@@ -293,3 +293,6 @@
 - 문서 글자: 새 의존성 없이 Windows 기본 tar.exe로 zip(hwpx·docx·pptx·xlsx)을 풀어 본문 XML의 문단 끝만 줄바꿈으로 바꾸고 태그를 걷는다. hwp(바이너리)는 안내만.
 - sync 결과에 module(주차 항목 종류 수)·file_menu(파일 메뉴 오류)를 넣어 원인 확인용으로 둔다. 앱은 표시하지 않는다.
 - 과목 자료: Canvas로 못 가져오는 주차학습 강의노트를 사용자가 받아 넣는 곳. canvas_items에 섞지 않고 materials 테이블(동기화가 통째로 바꾸는 표와 분리). 원본을 옮기거나 지워도 남게 사본 보관. 자료 메뉴를 보는 동안 창에 놓은 파일은 회차 추가 대신 자료로.
+- 정정: 주차학습은 Canvas 토큰만으로 LearningX API를 부르면 400이지만, Canvas API의 sessionless_launch(외부 도구, 과목 메뉴)로 받은 실행 주소의 LTI 폼을 제출하면 LearningX가 xn_api_token 쿠키를 준다. 그걸 Bearer로 /learningx/api/v1/courses/:id/modules?include_detail=true. 항목의 content_data.item_content_data(content_id, content_type pdf/movie, file_name). 원본은 commons.khu.ac.kr content.php의 content_download_uri(로그인 없이). learningx-downloader 코드를 들이지 않고 같은 원리만 직접 구현(사용자 "그냥 일단 줘봐").
+- 실행 폼·접속 쿠키는 같은 출처(khcanvas)로만 보내고 메모리에서만 쓴다. 항목 보기(items/view) 실행은 열람·출석 기록에 닿을 수 있어 과목 메뉴(course_menu) 실행을 쓴다.
+- 강의 영상도 같은 목록에 movie로 있다(4주1차시 46분 등) → 나중에 회차 처리에 바로 넣을 수 있음.

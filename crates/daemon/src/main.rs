@@ -5,6 +5,7 @@ mod canvas;
 mod cards;
 mod chat;
 mod exams;
+mod learningx;
 mod materials;
 mod models;
 mod notes;

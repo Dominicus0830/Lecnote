@@ -34,7 +34,7 @@ fn settings_path() -> std::path::PathBuf {
 fn settings() -> Value {
     std::fs::read(settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}))
 }
-fn base() -> String {
+pub(crate) fn base() -> String {
     settings()["base"].as_str().unwrap_or(DEFAULT_BASE).trim_end_matches('/').to_string()
 }
 
@@ -92,7 +92,7 @@ fn http() -> reqwest::Client {
 }
 
 /// Canvas GET (페이지를 끝까지 따라감, 같은 출처만). 401이면 토큰 문제
-async fn get_all(path: &str) -> Result<Vec<Value>, String> {
+pub(crate) async fn get_all(path: &str) -> Result<Vec<Value>, String> {
     let tok = token().ok_or("Canvas에 연결되어 있지 않습니다.")?;
     let base = base();
     let mut url = format!("{base}{path}");
@@ -227,7 +227,7 @@ pub async fn link(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<Lin
     Ok(Json(json!({ "ok": true })))
 }
 
-fn course_of(app: &App, subject: i64) -> Res<i64> {
+pub(crate) fn course_of(app: &App, subject: i64) -> Res<i64> {
     let s = app.store.lock().unwrap();
     let v: Option<i64> = s.conn.query_row("SELECT canvas_course FROM subjects WHERE id = ?1", [subject], |r| r.get(0)).map_err(ise)?;
     v.ok_or(bad("이 과목은 Canvas 과목과 연결되어 있지 않습니다."))
@@ -288,9 +288,10 @@ pub async fn sync(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value
     Ok(Json(Value::Object(result)))
 }
 
-/// 파일 목록 = 파일 메뉴(학생에게 막힌 과목이 많다) + 주차(모듈)의 파일 + 과제 첨부. 모듈·첨부 파일은 하나씩 정보를 읽는다(잠긴 주차는 건너뜀)
+/// 파일 목록 = 주차학습(LearningX) 강의노트 + 파일 메뉴(학생에게 막힌 과목이 많다) + 주차(모듈)의 Canvas 파일 + 과제 첨부. 모듈·첨부 파일은 하나씩 정보를 읽는다(잠긴 주차는 건너뜀)
 async fn sync_files(app: &App, id: i64, course: i64, mut wanted: Vec<(i64, String)>, result: &mut serde_json::Map<String, Value>) -> Res<()> {
     let mut files: Vec<CanvasItem> = Vec::new();
+    let mut lx: Vec<CanvasItem> = Vec::new();
     let menu = get_all(&format!("/api/v1/courses/{course}/files?per_page=50&sort=updated_at&order=desc")).await;
     match &menu {
         Ok(v) => files.extend(v.iter().filter_map(|x| to_item("file", x))),
@@ -306,6 +307,19 @@ async fn sync_files(app: &App, id: i64, course: i64, mut wanted: Vec<(i64, Strin
                 *kinds.entry(it["type"].as_str().unwrap_or("?").to_string()).or_default() += 1;
             }
             result.insert("module".into(), json!({ "modules": mods.len(), "items": kinds }));
+            // 주차학습(LearningX)은 Canvas 모듈의 ExternalTool. 그 도구 id로 과목 메뉴 실행 → 주차의 강의노트 파일
+            let tool = mods.iter().flat_map(|m| m["items"].as_array().into_iter().flatten()).find(|it| it["type"] == "ExternalTool").and_then(|it| it["content_id"].as_i64());
+            if let Some(tool) = tool {
+                match crate::learningx::lecture_files(course, tool).await {
+                    Ok(v) => {
+                        result.insert("learningx".into(), json!({ "count": v.len() }));
+                        lx = v;
+                    }
+                    Err(e) => {
+                        result.insert("learningx".into(), json!({ "error": e }));
+                    }
+                }
+            }
             for m in &mods {
                 let week = m["name"].as_str().unwrap_or("주차");
                 for it in m["items"].as_array().into_iter().flatten().filter(|it| it["type"] == "File") {
@@ -335,6 +349,8 @@ async fn sync_files(app: &App, id: i64, course: i64, mut wanted: Vec<(i64, Strin
             files.push(it);
         }
     }
+    // 주차학습 강의노트를 앞에 (id는 음수라 Canvas 파일과 겹치지 않음)
+    files.splice(0..0, lx);
     // 파일 메뉴도 막히고 다른 데서도 못 찾았으면 이전 목록을 지우지 않는다
     if files.is_empty() && menu.is_err() {
         return Ok(());

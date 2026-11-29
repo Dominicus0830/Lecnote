@@ -166,7 +166,7 @@ export function CanvasTab({ subject, onChanged, onOpenChat }: { subject: Subject
         <h2 className="flex h-8 items-center border-b text-xs text-muted-foreground">
           파일 <span className="ml-1 font-mono">{of('file').length}</span>
         </h2>
-        {items && of('file').length === 0 && <p className="py-3 text-muted-foreground">파일이 없습니다. 파일 메뉴·주차의 Canvas 파일·과제 첨부를 모읍니다. 학교 학습 도구(주차학습) 안의 강의노트는 가져올 수 없습니다.</p>}
+        {items && of('file').length === 0 && <p className="py-3 text-muted-foreground">파일이 없습니다. 주차학습 강의노트·파일 메뉴·과제 첨부를 모읍니다.</p>}
         <ul>
           {of('file').map((f) => (
             <li key={f.canvas_id} className="flex h-10 items-center gap-3 border-b">
