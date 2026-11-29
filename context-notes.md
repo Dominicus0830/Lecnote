@@ -240,3 +240,5 @@
 - Canvas 일정은 type=event&all_events=true(날짜 범위 없이). 과제 마감은 assignments에서 이미 받으므로 type=assignment 일정은 받지 않는다(중복).
 - 과목 색은 캘린더·대시보드에서만 쓰는 계열 색(뜻 하나: 어느 과목). 과목 id 오름차순 인덱스로 고정. 강조색(primary)은 오늘·복습 수에만.
 - 최근 공지 묶음은 대시보드에 넣지 않았다(과목마다 요청 N번). 필요하면 /calendar처럼 전 과목 API 추가.
+- Canvas 401 본문은 계정 언어로 번역되어 온다(실제: "권한이 없음" / "사용자에게 이 동작을 수행할 권한이 없음", WWW-Authenticate 없음). 그래서 문구가 아니라 WWW-Authenticate 헤더나 "token" 단어로 토큰 문제를 가리고 나머지 401은 권한 없음으로 안내.
+- 대시보드 공지는 core에서 본문 앞 200자(preview)만. 중요 공지 굵게는 제목+preview로 판정(과목 Canvas 메뉴는 본문 전체).

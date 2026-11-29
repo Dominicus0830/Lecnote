@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use lecnote_core::{CanvasItem, home};
+use lecnote_core::{Announcement, CanvasItem, home};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -101,7 +101,11 @@ async fn get_all(path: &str) -> Result<Vec<Value>, String> {
         let r = http().get(&url).bearer_auth(&tok).send().await.map_err(|e| format!("Canvas 요청 실패: {e}"))?;
         match r.status().as_u16() {
             200 => {}
-            401 => return Err("Canvas 토큰이 맞지 않거나 만료되었습니다. 다시 연결하세요.".into()),
+            // Canvas는 학생 권한으로 막힌 항목(파일 목록 등)에도 401을 준다. 본문으로 토큰 문제와 구분
+            401 => {
+                let challenge = r.headers().contains_key("www-authenticate");
+                return Err(unauthorized(challenge, &r.text().await.unwrap_or_default()).into());
+            }
             403 => return Err("이 항목은 학생 권한으로 볼 수 없습니다.".into()),
             404 => return Err("Canvas에서 찾을 수 없습니다.".into()),
             429 => return Err("Canvas 요청이 너무 많습니다. 잠시 뒤 다시 하세요.".into()),
@@ -121,6 +125,16 @@ async fn get_all(path: &str) -> Result<Vec<Value>, String> {
         }
     }
     Ok(out)
+}
+
+/// 토큰이 틀리면 WWW-Authenticate 헤더나 "Invalid access token"이 온다. 그 밖의 401은 권한 없음
+/// (본문은 계정 언어로 번역되어 "권한이 없음"처럼 올 수 있어 문구로 권한을 가리지 않는다)
+fn unauthorized(challenge: bool, body: &str) -> &'static str {
+    if challenge || body.to_ascii_lowercase().contains("token") {
+        "Canvas 토큰이 맞지 않거나 만료되었습니다. 다시 연결하세요."
+    } else {
+        "이 항목은 학생 권한으로 볼 수 없습니다."
+    }
 }
 
 pub async fn status() -> Res<Json<Value>> {
@@ -315,6 +329,16 @@ fn to_item(kind: &str, x: &Value) -> Option<CanvasItem> {
 }
 
 #[derive(Deserialize)]
+pub struct RecentQ {
+    limit: Option<i64>,
+}
+
+/// 대시보드: 전 과목 최근 공지 (기본 8개, 최대 50)
+pub async fn recent(State(app): State<App>, Query(q): Query<RecentQ>) -> Res<Json<Vec<Announcement>>> {
+    Ok(Json(app.store.lock().unwrap().recent_announcements(q.limit.unwrap_or(8).clamp(1, 50)).map_err(ise)?))
+}
+
+#[derive(Deserialize)]
 pub struct ItemsQ {
     kind: Option<String>,
 }
@@ -381,6 +405,15 @@ mod tests {
         let link = r#"<https://khcanvas.khu.ac.kr/api/v1/courses?page=1>; rel="current",<https://khcanvas.khu.ac.kr/api/v1/courses?page=2>; rel="next""#;
         assert_eq!(next_link(link).as_deref(), Some("https://khcanvas.khu.ac.kr/api/v1/courses?page=2"));
         assert_eq!(next_link(r#"<https://x/a?page=1>; rel="current""#), None);
+    }
+
+    #[test]
+    fn unauthorized_tells_permission_from_token() {
+        let perm = "이 항목은 학생 권한으로 볼 수 없습니다.";
+        assert_eq!(unauthorized(false, r#"{"status":"권한이 없음","errors":[{"message":"사용자에게 이 동작을 수행할 권한이 없음"}]}"#), perm);
+        assert_eq!(unauthorized(false, r#"{"status":"unauthorized","errors":[{"message":"user not authorized to perform that action"}]}"#), perm);
+        assert!(unauthorized(false, r#"{"errors":[{"message":"Invalid access token."}]}"#).contains("토큰"));
+        assert!(unauthorized(true, "").contains("토큰"));
     }
 
     #[test]

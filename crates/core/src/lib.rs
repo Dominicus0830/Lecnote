@@ -436,6 +436,17 @@ pub struct CanvasItem {
     pub local_path: Option<String>,
 }
 
+/// 대시보드 최근 공지 한 줄
+#[derive(Debug, Serialize)]
+pub struct Announcement {
+    pub subject_id: i64,
+    pub subject: String,
+    pub canvas_id: i64,
+    pub title: String,
+    pub preview: String,
+    pub at: Option<String>,
+}
+
 /// 캘린더 한 칸: kind exam(at = "YYYY-MM-DD" 현지) | assignment·event(at = Canvas ISO, UTC)
 #[derive(Debug, Serialize)]
 pub struct CalEvent {
@@ -1035,6 +1046,17 @@ impl Store {
                     local_path: r.get(8)?,
                 })
             })?
+            .collect()
+    }
+
+    /// 대시보드: 전 과목 최근 Canvas 공지 (게시 순, 본문은 앞 200자만)
+    pub fn recent_announcements(&self, limit: i64) -> rusqlite::Result<Vec<Announcement>> {
+        self.conn
+            .prepare(
+                "SELECT c.subject_id, s.name, c.canvas_id, c.title, substr(c.body, 1, 200), c.at FROM canvas_items c JOIN subjects s ON s.id = c.subject_id
+                 WHERE c.kind = 'announcement' ORDER BY c.at IS NULL, c.at DESC, c.canvas_id DESC LIMIT ?1",
+            )?
+            .query_map([limit], |r| Ok(Announcement { subject_id: r.get(0)?, subject: r.get(1)?, canvas_id: r.get(2)?, title: r.get(3)?, preview: r.get(4)?, at: r.get(5)? }))?
             .collect()
     }
 
@@ -1788,6 +1810,11 @@ mod tests {
             "마감 없는 과제·날짜 없는 시험은 빠지고 시각 순"
         );
         assert_eq!(cal[0].subject, "게임프로그래밍입문");
+        let other = s.ensure_subject("미분방정식").unwrap();
+        s.replace_canvas_items(subj, "announcement", &[item("announcement", 30, Some("2026-11-20T00:00:00Z"), None)]).unwrap();
+        s.replace_canvas_items(other, "announcement", &[item("announcement", 31, Some("2026-11-25T00:00:00Z"), None), item("announcement", 32, None, None)]).unwrap();
+        let ann = s.recent_announcements(2).unwrap();
+        assert_eq!(ann.iter().map(|a| (a.canvas_id, a.subject.as_str())).collect::<Vec<_>>(), [(31, "미분방정식"), (30, "게임프로그래밍입문")], "전 과목, 최근 먼저, 시각 없는 공지는 뒤");
         s.set_canvas_course(subj, None).unwrap();
         assert!(s.canvas_items(subj, None).unwrap().is_empty(), "연결을 끊으면 가져온 항목도 지운다");
     }

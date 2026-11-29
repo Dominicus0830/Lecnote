@@ -255,5 +255,7 @@ export type CanvasItem = {
 }
 /** 캘린더 한 칸: exam은 at = "YYYY-MM-DD"(현지), assignment(마감)·event(Canvas 일정)는 ISO(UTC). id = 시험 id 또는 Canvas id */
 export type CalEvent = { subject_id: number; subject: string; kind: 'exam' | 'assignment' | 'event'; title: string; at: string; id: number }
+/** 대시보드 최근 공지 (preview = 본문 앞 200자) */
+export type Announcement = { subject_id: number; subject: string; canvas_id: number; title: string; preview: string; at: string | null }
 export type CanvasStatus = { connected: boolean; base: string; user: string | null; default_base: string }
 export type CanvasCourse = { id: number; name: string; term: string | null; code: string | null }

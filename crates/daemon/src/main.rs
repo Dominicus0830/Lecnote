@@ -126,6 +126,7 @@ async fn main() {
         .route("/subjects/{id}/canvas", patch(canvas::link))
         .route("/subjects/{id}/canvas/sync", post(canvas::sync))
         .route("/subjects/{id}/canvas/items", get(canvas::items))
+        .route("/canvas/announcements", get(canvas::recent))
         .route("/subjects/{id}/canvas/files/{file}/download", post(canvas::download))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);

@@ -1,9 +1,10 @@
-// 대시보드: 과목 카드(회차·카드·오늘 복습·다음 시험·다음 마감) + 오른쪽 "할 일"(전 과목 복습과 2주 안 시험·마감·일정)
+// 대시보드: 과목 카드(회차·카드·오늘 복습·다음 시험·다음 마감) + 오른쪽 "할 일"(전 과목 복습과 2주 안 시험·마감·일정)·최근 Canvas 공지
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { errText, getJson, type CalEvent, type Subject } from '@/lib/api'
+import { errText, getJson, type Announcement, type CalEvent, type Subject } from '@/lib/api'
 import { localDay, localTime, subjectColor, upcoming } from '@/lib/calendar'
 import { dday } from '@/lib/format'
+import { IMPORTANT } from './CanvasTab'
 import type { Tab } from './Subject'
 
 const SOON_DAYS = 14
@@ -31,6 +32,10 @@ type Props = { subjects: Subject[]; onOpen: (subject: number, tab?: Tab) => void
 
 export function Dashboard({ subjects, onOpen, onReview }: Props) {
   const { events, error } = useCalendar()
+  const [news, setNews] = useState<Announcement[]>([])
+  useEffect(() => {
+    getJson<Announcement[]>('/canvas/announcements?limit=8').then(setNews, () => {})
+  }, [])
   const ids = subjects.map((s) => s.id)
   const now = new Date()
   const left = (events ?? []).filter((e) => upcoming(e, now))
@@ -116,6 +121,27 @@ export function Dashboard({ subjects, onOpen, onReview }: Props) {
             ))}
           </ul>
           {events && !due.length && !soon.length && <p className="text-muted-foreground">2주 안에 할 일이 없습니다.</p>}
+          {news.length > 0 && (
+            <>
+              <h2 className="mt-8 mb-3 text-xs text-muted-foreground">최근 공지</h2>
+              <ul>
+                {news.map((a) => (
+                  <li key={a.canvas_id}>
+                    <button className="flex w-full items-start gap-2 border-b py-2 text-left hover:bg-muted/60" title={a.preview} onClick={() => onOpen(a.subject_id, 'canvas')}>
+                      <span className="w-10 shrink-0 pt-0.5 font-mono text-xs text-muted-foreground">{a.at ? mmdd(a.at) : '–'}</span>
+                      <span className="flex pt-1.5">
+                        <Dot color={subjectColor(ids, a.subject_id)} />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className={`truncate ${IMPORTANT.test(a.title + a.preview) ? 'font-semibold' : ''}`}>{a.title}</span>
+                        <span className="truncate text-xs text-muted-foreground">{a.subject}</span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </aside>
       </div>
     </div>

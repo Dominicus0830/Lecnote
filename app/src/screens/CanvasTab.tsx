@@ -16,7 +16,7 @@ function local(iso: string | null) {
 }
 
 /** 시험·범위·휴강 같은 말이 든 공지는 눈에 띄게 (색 대신 굵기) */
-const IMPORTANT = /시험|범위|휴강|보강|중간|기말|퀴즈|quiz|exam|midterm|final/i
+export const IMPORTANT = /시험|범위|휴강|보강|중간|기말|퀴즈|quiz|exam|midterm|final/i
 
 export function CanvasTab({ subject, onChanged, onOpenChat }: { subject: Subject; onChanged: () => void; onOpenChat: (id: number) => void }) {
   const [items, setItems] = useState<CanvasItem[] | null>(null)
