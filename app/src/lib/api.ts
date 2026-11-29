@@ -143,6 +143,8 @@ export type Chat = {
   /** Claude Code 프로세스가 떠 있음 / 답하는 중 */
   running: boolean
   busy: boolean
+  /** 웹 검색 허용 (학습 자료 만들기 대화) */
+  web: boolean
 }
 export type ChatMessage = { id: number; role: 'user' | 'assistant' | 'tool' | 'error' | 'info'; text: string; meta: { name: string; input: string; ok: boolean } | null; created_at: string }
 export type ChatEvent =

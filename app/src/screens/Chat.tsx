@@ -95,9 +95,11 @@ type Props = {
   /** 대화 목록(제목·시각·실행 점) 다시 읽기 */
   onChanged: () => void
   onDeleted: () => void
+  /** 앱 셸·옆 창 안: 왼쪽 대화 목록과 오른쪽 정보 칸을 빼고(목록은 앱 오른쪽 패널), 범위·사용량은 머리 줄에 */
+  compact?: boolean
 }
 
-export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged, onDeleted }: Props) {
+export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChanged, onDeleted, compact }: Props) {
   const [s, dispatch] = useReducer(reduce, { lines: [], draft: '', busy: false, tokens: { in: 0, out: 0 } })
   const [text, setTextRaw] = useState(() => drafts.get(chat) ?? '')
   const [error, setError] = useState<string | null>(null)
@@ -186,8 +188,8 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
   const who = (l: Line) => (l.role === 'user' ? '나' : l.role === 'assistant' || l.role === 'tool' ? 'Claude' : null)
 
   return (
-    <div className="grid h-full grid-cols-[220px_minmax(0,1fr)_240px]">
-      <aside className="flex min-h-0 flex-col border-r bg-surface">
+    <div className={`grid h-full ${compact ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-[220px_minmax(0,1fr)_240px]'}`}>
+      {!compact && <aside className="flex min-h-0 flex-col border-r bg-surface">
         <div className="flex h-12 shrink-0 items-center gap-1 border-b px-2">
           <Icon label={`${subjectName}(으)로 돌아가기`} onClick={onBack}>
             <ArrowLeft strokeWidth={1.75} />
@@ -198,7 +200,7 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
           </Icon>
         </div>
         <ChatList chats={chats} current={chat} onOpen={onOpen} />
-      </aside>
+      </aside>}
 
       <section className="flex min-h-0 flex-col">
         <div className="flex h-12 shrink-0 items-center gap-1 border-b px-6">
@@ -237,6 +239,12 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
           <Icon label="대화 삭제" onClick={() => setDeleting(true)}>
             <Trash2 strokeWidth={1.75} />
           </Icon>
+          {compact && (
+            <span className="ml-auto min-w-0 truncate pl-2 text-xs text-muted-foreground" title="누적 사용량 (캐시 포함)">
+              {scope}
+              {info?.web && ' · 웹 검색 허용'} · 입력 <span className="font-mono">{k(s.tokens.in)}</span> · 출력 <span className="font-mono">{k(s.tokens.out)}</span>
+            </span>
+          )}
         </div>
         {(error || !installed) && (
           <div className="flex shrink-0 items-center gap-3 border-b px-6 py-2 text-xs text-destructive">
@@ -321,7 +329,7 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
         </div>
 
         <div className="mx-auto flex w-full max-w-[68ch] shrink-0 flex-col gap-2 px-6 pb-6 text-read">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {quick(!!info?.lecture_id).map(([label, prompt]) => (
               <Button
                 key={label}
@@ -381,7 +389,7 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
         </div>
       </section>
 
-      <aside className="flex min-h-0 flex-col gap-4 overflow-auto border-l bg-surface p-4 text-xs">
+      {!compact && <aside className="flex min-h-0 flex-col gap-4 overflow-auto border-l bg-surface p-4 text-xs">
         <section className="flex flex-col gap-1">
           <h2 className="text-muted-foreground">범위</h2>
           <p className="text-sm">{scope}</p>
@@ -393,7 +401,7 @@ export function Chat({ chat, subjectName, chats, onOpen, onNew, onBack, onChange
           </p>
         </section>
         <p className="mt-auto text-muted-foreground">Claude는 이 범위의 노트만 lecnote 도구로 읽습니다. 파일 수정이나 인터넷 검색은 하지 않습니다.</p>
-      </aside>
+      </aside>}
 
       <Dialog open={deleting} onOpenChange={setDeleting}>
         <DialogContent className="sm:max-w-md">

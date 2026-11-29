@@ -1,6 +1,6 @@
-// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드 / 퀴즈 / 노트 / 시험 대비 / 진도). 메뉴는 Canvas처럼 왼쪽 세로
+// 과목 화면: 머리글(이름 바꾸기, 삭제) + 탭(홈: 복습·최근 회차·학습 대화 / 회차: 전체 표, 검색, 정렬 / 카드: 암기 카드 / 퀴즈 / 노트 / 시험 대비 / 진도). 메뉴는 앱 사이드바의 과목 묶음
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Menu, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -92,14 +92,13 @@ type Props = {
 
 export type Tab = 'home' | 'sessions' | 'notes' | 'chats' | 'cards' | 'quiz' | 'exams' | 'progress' | 'canvas'
 /** 과목 메뉴 묶음 (Canvas는 연결된 과목만) */
-const GROUPS: { label: string; tabs: Tab[] }[] = [
+export const GROUPS: { label: string; tabs: Tab[] }[] = [
   { label: '공부', tabs: ['home', 'sessions', 'notes', 'chats'] },
   { label: '연습', tabs: ['cards', 'quiz', 'exams'] },
   { label: '기록', tabs: ['progress'] },
   { label: '연결', tabs: ['canvas'] },
 ]
-const NAV = 'lecnote.subjectNav'
-const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도', canvas: 'Canvas', chats: '학습 대화' }
+export const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도', canvas: 'Canvas', chats: '학습 대화' }
 
 export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onExamReview, onQuiz, onNote }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
@@ -116,14 +115,6 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const search = useRef<HTMLInputElement>(null)
-  /** 과목 메뉴 펼침 (앱 전체에서 기억) */
-  const [navOpen, setNavOpen] = useState(() => localStorage.getItem(NAV) !== 'closed')
-  const toggleNav = () =>
-    setNavOpen((o) => {
-      localStorage.setItem(NAV, o ? 'closed' : 'open')
-      return !o
-    })
-
   // 과목 화면에 파일을 놓으면 이 과목 회차 추가 창을 연다
   useEffect(() => {
     if (!isTauri || adding || !subject) return
@@ -179,53 +170,8 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
 
   return (
     <div className="flex min-h-full">
-      {/* 과목 메뉴: Canvas 과목 탐색처럼 세로로. ☰로 접는다 */}
-      {subject && navOpen && (
-        <nav
-          role="tablist"
-          aria-label="과목 메뉴"
-          aria-orientation="vertical"
-          className="flex w-40 shrink-0 flex-col gap-1 border-r px-3 py-6"
-          onKeyDown={(e) => {
-            // 위아래 화살표로 메뉴 이동 (WAI-ARIA 탭 패턴, 세로)
-            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-            e.preventDefault()
-            const next = TABS[(TABS.indexOf(tab) + (e.key === 'ArrowDown' ? 1 : TABS.length - 1)) % TABS.length]
-            setTab(next)
-            setTimeout(() => document.getElementById(`tab-${next}`)?.focus())
-          }}
-        >
-          {groups.map((g, gi) => (
-            <div key={g.label} className={`flex flex-col gap-1 ${gi ? 'mt-4' : ''}`}>
-              {/* 묶음 이름: 탭이 아니므로 화면 읽기에서는 건너뛴다 */}
-              <span aria-hidden className="px-2 pb-1 text-xs text-muted-foreground">
-                {g.label}
-              </span>
-              {g.tabs.map((t) => (
-                <button
-                  key={t}
-                  id={`tab-${t}`}
-                  role="tab"
-                  aria-selected={tab === t}
-                  aria-controls={`panel-${t}`}
-                  tabIndex={tab === t ? 0 : -1}
-                  className={`flex h-8 items-center rounded-md border-l-2 px-2 text-left transition-colors ${tab === t ? 'border-primary bg-muted text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'}`}
-                  onClick={() => setTab(t)}
-                >
-                  {TAB_NAME[t]}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-      )}
       <div className="flex max-w-5xl min-w-0 flex-1 flex-col gap-4 p-6">
       <div className="flex items-center gap-1">
-        {subject && (
-          <IconAction label={navOpen ? '과목 메뉴 접기' : '과목 메뉴 펴기'} onClick={toggleNav}>
-            <Menu strokeWidth={1.75} />
-          </IconAction>
-        )}
         {renaming && subject ? (
           <Input
             autoFocus
@@ -280,7 +226,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {!subject && <p className="text-muted-foreground">과목이 정해지지 않은 회차입니다.</p>}
 
       {subject && tab === 'home' && (
-        <div role="tabpanel" id="panel-home" aria-labelledby="tab-home">
+        <div id="panel-home">
           <SubjectHome
             subject={subject}
             onReview={onReview}
@@ -297,49 +243,49 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       )}
 
       {subject && tab === 'cards' && (
-        <div role="tabpanel" id="panel-cards" aria-labelledby="tab-cards">
+        <div id="panel-cards">
           <Cards subjectId={subject.id} limits={[subject.new_per_day, subject.reviews_per_day]} due={subject.due} onReview={onReview} onChanged={onChanged} />
         </div>
       )}
 
       {subject && tab === 'quiz' && (
-        <div role="tabpanel" id="panel-quiz" aria-labelledby="tab-quiz">
+        <div id="panel-quiz">
           <Quizzes subjectId={subject.id} onRun={onQuiz} />
         </div>
       )}
 
       {subject && tab === 'notes' && (
-        <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes">
+        <div id="panel-notes">
           <Notes subjectId={subject.id} onOpen={onNote} />
         </div>
       )}
 
       {subject && tab === 'chats' && (
-        <div role="tabpanel" id="panel-chats" aria-labelledby="tab-chats">
+        <div id="panel-chats">
           <ChatsTab chats={chats} lectures={lectures} onOpenChat={onOpenChat} onNewChat={onNewChat} />
         </div>
       )}
 
       {subject && tab === 'exams' && (
-        <div role="tabpanel" id="panel-exams" aria-labelledby="tab-exams">
+        <div id="panel-exams">
           <Exams subjectId={subject.id} lectures={lectures} onReview={onExamReview} onQuiz={onQuiz} onNote={onNote} />
         </div>
       )}
 
       {subject && tab === 'canvas' && (
-        <div role="tabpanel" id="panel-canvas" aria-labelledby="tab-canvas">
+        <div id="panel-canvas">
           <CanvasTab subject={subject} onChanged={onChanged} onOpenChat={onOpenChat} />
         </div>
       )}
 
       {subject && tab === 'progress' && (
-        <div role="tabpanel" id="panel-progress" aria-labelledby="tab-progress">
+        <div id="panel-progress">
           <ProgressTab subjectId={subject.id} onReview={onReview} onQuiz={onQuiz} />
         </div>
       )}
 
       {tab === 'sessions' && (
-        <div role="tabpanel" id="panel-sessions" aria-labelledby={subject ? 'tab-sessions' : undefined} className="flex flex-col gap-4">
+        <div id="panel-sessions" aria-labelledby={subject ? 'tab-sessions' : undefined} className="flex flex-col gap-4">
           {lectures.length > 0 && (
             <Input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목 검색 (/)" className="w-64" />
           )}

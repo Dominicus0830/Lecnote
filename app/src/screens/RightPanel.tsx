@@ -1,0 +1,172 @@
+// 오른쪽 패널(Claude Desktop의 정보 칸): 화면마다 맞는 정보 + 맨 아래 진행 중인 작업(처리 중 회차, 답하는 중 대화 멈추기)
+import { useEffect, useState } from 'react'
+import { Columns2, Plus } from 'lucide-react'
+import { errText, getJson, postJson, type Chat, type Lecture, type Note, type Subject } from '@/lib/api'
+import { when } from '@/lib/format'
+import { Notices, Soon } from './Dashboard'
+import type { Tab } from './Subject'
+
+/** 패널이 보여 줄 화면 종류 */
+export type PanelMode = { kind: 'overview' } | { kind: 'subject'; subject: Subject } | { kind: 'chat'; subject: Subject; chat: number } | { kind: 'reader'; subject: Subject | null; lecture: Lecture } | { kind: 'none' }
+
+/** 옆 창으로 열 것 */
+export type PaneTarget = { kind: 'chat'; id: number; title: string } | { kind: 'note'; id: number; title: string }
+
+type Props = {
+  mode: PanelMode
+  subjects: Subject[]
+  lectures: Lecture[]
+  /** 지금 과목의 대화 (최근 먼저) */
+  chats: Chat[] | null
+  onOpen: (subject: number, tab?: Tab) => void
+  onOpenChat: (id: number) => void
+  onNewChat: () => void
+  onBeside: (t: PaneTarget) => void
+  onOpenLecture: (l: Lecture) => void
+}
+
+const RECENT = 5
+const head = 'mb-1 flex h-7 items-center gap-1 text-sm font-medium'
+const item = 'flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-muted/60'
+
+/** 줄 오른쪽의 "옆에 열기" (항상 보임: 호버에만 보이는 핵심 동작 금지, G22) */
+function Beside({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button aria-label={`${label} 옆에 열기`} title="옆에 열기" className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onClick}>
+      <Columns2 className="size-4" strokeWidth={1.75} />
+    </button>
+  )
+}
+
+function ChatRows({ chats, current, onOpenChat, onBeside, limit }: { chats: Chat[]; current?: number; onOpenChat: (id: number) => void; onBeside: (t: PaneTarget) => void; limit?: number }) {
+  return (
+    <>
+      {chats.slice(0, limit).map((c) => (
+        <div key={c.id} className={`flex items-center rounded-md ${c.id === current ? 'bg-muted' : ''}`}>
+          <button className={item} aria-current={c.id === current ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
+            <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground">{c.busy ? '답하는 중' : when(c.last_active_at)}</span>
+          </button>
+          {c.id !== current && <Beside label={c.title || '새 대화'} onClick={() => onBeside({ kind: 'chat', id: c.id, title: c.title || '새 대화' })} />}
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** 회차 리더 옆: 이 회차의 노트(요약·개념도) */
+function LectureNotes({ subjectId, lectureId, onBeside }: { subjectId: number; lectureId: number; onBeside: (t: PaneTarget) => void }) {
+  const [notes, setNotes] = useState<Note[] | null>(null)
+  useEffect(() => {
+    getJson<Note[]>(`/notes?subject=${subjectId}`).then((l) => setNotes(l.filter((n) => n.lecture_id === lectureId)), () => setNotes([]))
+  }, [subjectId, lectureId])
+  if (!notes?.length) return null
+  return (
+    <section>
+      <h3 className={head}>이 회차 노트</h3>
+      {notes.map((n) => (
+        <button key={n.id} className={item} onClick={() => onBeside({ kind: 'note', id: n.id, title: n.title })}>
+          <span className="min-w-0 flex-1 truncate">{n.title}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">옆에 열기</span>
+        </button>
+      ))}
+    </section>
+  )
+}
+
+/** 맨 아래: 처리 중인 회차(전 과목), 답하는 중인 대화(지금 과목) */
+function Jobs({ lectures, chats, onOpenLecture, onOpenChat }: { lectures: Lecture[]; chats: Chat[] | null; onOpenLecture: (l: Lecture) => void; onOpenChat: (id: number) => void }) {
+  const [error, setError] = useState<string | null>(null)
+  const running = lectures.filter((l) => (l.status === 'processing' || l.status === 'new') && l.last_job != null)
+  const failed = lectures.filter((l) => l.status === 'error')
+  const busy = (chats ?? []).filter((c) => c.busy)
+  return (
+    <section className="border-t px-4 pt-3 pb-4">
+      <h3 className={head}>
+        진행 중인 작업 <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">{running.length + busy.length}</span>
+      </h3>
+      {running.length + busy.length === 0 && <p className="px-2 text-xs text-muted-foreground">진행 중인 작업이 없습니다.</p>}
+      {running.map((l) => (
+        <button key={`l${l.id}`} className={item} onClick={() => onOpenLecture(l)}>
+          <span className="min-w-0 flex-1 truncate">{l.title}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">처리 중</span>
+        </button>
+      ))}
+      {busy.map((c) => (
+        <div key={`c${c.id}`} className="flex items-center">
+          <button className={item} onClick={() => onOpenChat(c.id)}>
+            <span className="min-w-0 flex-1 truncate">{c.title || '새 대화'}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">Claude 답하는 중</span>
+          </button>
+          <button
+            aria-label={`${c.title || '새 대화'} 답 멈추기`}
+            title="멈추기"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => postJson(`/chats/${c.id}/stop`, {}).catch((e) => setError(`멈추지 못했습니다. ${errText(e)}`))}
+          >
+            <span className="block size-2 rounded-[1px] bg-current" />
+          </button>
+        </div>
+      ))}
+      {failed.length > 0 && (
+        <p className="px-2 pt-1 text-xs text-destructive">
+          처리 실패 <span className="font-mono">{failed.length}</span>개: {failed.map((l) => l.title).join(', ')}
+        </p>
+      )}
+      {error && <p className="px-2 pt-1 text-xs text-destructive">{error}</p>}
+    </section>
+  )
+}
+
+export function RightPanel({ mode, subjects, lectures, chats, onOpen, onOpenChat, onNewChat, onBeside, onOpenLecture }: Props) {
+  const subjectChats = (all?: boolean, current?: number) =>
+    chats && (
+      <section>
+        <h3 className={head}>
+          {mode.kind === 'chat' ? '다른 대화' : '학습 대화'}
+          <button aria-label="새 대화" title="새 대화" className="ml-auto flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onNewChat}>
+            <Plus className="size-4" strokeWidth={1.75} />
+          </button>
+        </h3>
+        {chats.length === 0 && <p className="px-2 text-xs text-muted-foreground">대화가 없습니다.</p>}
+        <ChatRows chats={chats} current={current} onOpenChat={onOpenChat} onBeside={onBeside} limit={all ? undefined : RECENT} />
+        {!all && chats.length > RECENT && mode.kind !== 'overview' && mode.kind !== 'none' && mode.subject && (
+          <button className={item + ' text-xs text-muted-foreground'} onClick={() => onOpen(mode.subject!.id, 'chats')}>
+            모두 보기 <span className="font-mono">{chats.length}</span>
+          </button>
+        )}
+      </section>
+    )
+  return (
+    <div className="flex h-full w-[312px] flex-col bg-surface">
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-4">
+        {mode.kind === 'overview' && (
+          <>
+            <Soon subjects={subjects} onOpen={onOpen} />
+            <Notices subjects={subjects} onOpen={onOpen} />
+          </>
+        )}
+        {mode.kind === 'subject' && subjectChats()}
+        {mode.kind === 'chat' && subjectChats(false, mode.chat)}
+        {mode.kind === 'reader' && mode.subject && (
+          <>
+            <LectureNotes subjectId={mode.subject.id} lectureId={mode.lecture.id} onBeside={onBeside} />
+            {chats && (
+              <section>
+                <h3 className={head}>
+                  이 회차 대화
+                  <button aria-label="이 회차에 묻는 새 대화" title="새 대화" className="ml-auto flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onNewChat}>
+                    <Plus className="size-4" strokeWidth={1.75} />
+                  </button>
+                </h3>
+                {chats.filter((c) => c.lecture_id === mode.lecture.id).length === 0 && <p className="px-2 text-xs text-muted-foreground">이 회차 대화가 없습니다.</p>}
+                <ChatRows chats={chats.filter((c) => c.lecture_id === mode.lecture.id)} onOpenChat={onOpenChat} onBeside={onBeside} />
+              </section>
+            )}
+          </>
+        )}
+      </div>
+      <Jobs lectures={lectures} chats={chats} onOpenLecture={onOpenLecture} onOpenChat={onOpenChat} />
+    </div>
+  )
+}
