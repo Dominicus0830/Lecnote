@@ -148,8 +148,16 @@ pub struct Worker {
 }
 
 /// pdfium.dll 로드 (프로세스당 1번, 두 번째부터는 아무것도 안 함). 작업 스레드와 파일 분류 API가 같이 쓴다.
+/// 찾는 순서: LECNOTE_PDFIUM_DIR → <데이터 폴더>/pdfium → daemon과 같은 폴더(설치본에 함께 들어 있음)
 pub fn ensure_pdfium() -> Result<(), String> {
-    let d = std::env::var_os("LECNOTE_PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| home().join("pdfium"));
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let d = std::env::var_os("LECNOTE_PDFIUM_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        let h = home().join("pdfium");
+        match beside {
+            Some(b) if !h.join("pdfium.dll").is_file() && b.join("pdfium.dll").is_file() => b,
+            _ => h,
+        }
+    });
     lecnote_pdf::init(&d).map_err(|x| format!("pdfium 로드 실패 ({}): {x}", d.display()))
 }
 

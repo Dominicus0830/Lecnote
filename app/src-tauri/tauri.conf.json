@@ -28,7 +28,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -36,8 +38,22 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "android": {
-      "debugApplicationIdSuffix": ".debug"
-    }
+    "externalBin": [
+      "binaries/lecnote-daemon",
+      "binaries/lecnote-mcp"
+    ],
+    "resources": {
+      "pdfium.dll": "pdfium.dll"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Korean"
+        ],
+        "displayLanguageSelector": false
+      }
+    },
+    "shortDescription": "강의 녹화를 슬라이드별 노트로 만드는 학습 도구"
   }
 }

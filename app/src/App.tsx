@@ -11,6 +11,7 @@ import { Reader } from '@/screens/Reader'
 import { Calendar } from '@/screens/Calendar'
 import { CanvasSettings } from '@/screens/CanvasSettings'
 import { Dashboard } from '@/screens/Dashboard'
+import { ModelBanner } from '@/screens/ModelBanner'
 import { NoteView } from '@/screens/Notes'
 import { Panes, type PaneEntry } from '@/screens/Panes'
 import { QuizRun } from '@/screens/QuizRun'
@@ -353,6 +354,7 @@ export default function App() {
         {((sideTemp && !arr.side) || (infoTemp && !arr.info)) && <div className="absolute inset-0 z-10 bg-black/40" onClick={closeTemps} />}
 
         <main className="flex min-w-0 flex-1 flex-col">
+          <ModelBanner />
           {/* 첫 로드 뒤 갱신이 실패하면 옛 상태가 남으므로 한 줄로 알린다 */}
           {error && (
             <div className="flex shrink-0 items-center gap-3 border-b px-6 py-2 text-xs">

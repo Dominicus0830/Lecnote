@@ -258,3 +258,10 @@
 - 디자인 규칙은 docs/design-research.md(P1~P8, G). 강조색은 주 동작 하나, 표, 4px 그리드, 포커스 링, keycap.
 - 작업 취소: Bus.cancel 집합. 대기 중이면 작업 스레드가 꺼낼 때 건너뛰고, 실행 중이면 whisper set_abort_callback_safe(음성 인식 도중)·단계 사이·PDF 매칭 루프에서 확인. 상태는 jobs.status = 'cancelled'(완료·실패와 구분), 화면 이벤트는 "취소했습니다." 에러(다시 시도 버튼 재사용).
 - 취소 뒤 회차 상태: 발화가 이미 있으면 ready(다시 처리하다 취소해도 이전 결과를 읽을 수 있게), 처음 처리였으면 error. 실제로 ready 회차를 다시 처리하다 취소했더니 error로 바뀌는 문제를 발견해 고침.
+
+## M20 설치 파일 (2026-11-29)
+- NSIS만(targets ["nsis"]). MSI는 WiX를 더 받아야 하고 필요 없음. installMode currentUser(관리자 권한 없이), 언어 한국어.
+- daemon·MCP 서버는 externalBin: 빌드 전에 app/src-tauri/binaries/<이름>-<target triple>.exe가 있어야 해서 scripts/build-installer.ps1이 복사(이 폴더와 pdfium.dll 사본은 gitignore). 그래서 `pnpm tauri build --no-bundle`도 스크립트를 한 번 돌린 뒤에 된다.
+- 모델 3.1GB는 NSIS 2GB 한계를 넘고 설치를 느리게 해서 앱 첫 실행 때 받는다(사용자는 "설치할 때 받게"라고 했으나, 끊김·이어 받기 때문에 첫 실행으로 함). 주소 고정, 크기 3,095,033,483 검증. 해시 검증은 새 의존성(sha) 없이 하려고 뺐다.
+- 빌드 스크립트: PowerShell 5.1은 BOM 없는 UTF-8 한글을 깨뜨리고, ErrorActionPreference Stop이면 cargo stderr에서 멈춘다 → BOM + Continue + $LASTEXITCODE.
+- .cargo/config의 target-cpu=native 때문에 설치본은 이 PC CPU용. 다른 PC 배포가 필요하면 빼고 다시 빌드.

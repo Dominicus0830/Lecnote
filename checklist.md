@@ -245,3 +245,10 @@
 - [x] 리더·노트·복습·퀴즈·처리 화면 안의 "← 과목" 줄 제거(위쪽 줄이 대신, Esc는 그대로), 옆 창 대화는 빠른 요청 버튼 빼고 입력칸 2줄
 - [x] 처리 작업 취소: 대기 중은 꺼낼 때 건너뜀, 실행 중은 whisper abort 콜백·단계 사이에서 멈춤, 다시 처리하다 취소하면 이전 결과(ready) 유지. POST /jobs/{id}/cancel(끝난 작업 409), 처리 중 화면·오른쪽 패널 취소 버튼 (실제 daemon으로 확인)
 - [x] 끝난 작업 목록: GET /jobs/recent(완료·실패·취소), 오른쪽 패널 "끝남 N개 · 실패 M개" 펼치기 (테스트)
+
+## M20 설치 파일 (2026-11-29)
+- [x] NSIS 설치 파일(현재 사용자, 한국어): 앱 + daemon·MCP 서버(externalBin, 앱 옆) + pdfium.dll. scripts/build-installer.ps1 → E:\ct\lecnote\release\bundle\nsis\lecnote_0.1.0_x64-setup.exe (16.6MB)
+- [x] 음성 인식 모델(3.1GB)은 설치 파일에 못 넣음 → 앱 첫 실행 때 본문 위 "모델 받기"(Hugging Face, 끊기면 이어 받기, 크기 검증). daemon /models/status·/models/download (임시 폴더에서 받기·이어 받기 확인)
+- [x] pdfium 찾기: LECNOTE_PDFIUM_DIR → 데이터 폴더/pdfium → daemon 옆
+- [x] 이 컴퓨터: %APPDATA%\lecnote\models → E:\...\lecnote\models 정션(모델 다시 받지 않음). 설치본은 새 데이터로 시작
+- [ ] 설치 → 실행 확인(사용자). ffmpeg·Claude Code는 따로 설치돼 있어야 함. 빌드에 target-cpu=native라 다른 PC에선 안 돌 수 있음

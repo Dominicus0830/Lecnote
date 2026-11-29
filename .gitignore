@@ -8,3 +8,5 @@
 /vendor
 /refs
 /app/src-tauri/gen
+/app/src-tauri/binaries
+/app/src-tauri/pdfium.dll

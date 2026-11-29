@@ -5,6 +5,7 @@ mod canvas;
 mod cards;
 mod chat;
 mod exams;
+mod models;
 mod notes;
 mod pipeline;
 mod quiz;
@@ -103,6 +104,8 @@ async fn main() {
         .route("/jobs/{id}/retry", post(retry_job))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/recent", get(recent_jobs))
+        .route("/models/status", get(models::status))
+        .route("/models/download", post(models::download))
         .route("/lectures", get(api::lectures))
         .route("/lectures/{id}", get(lecture_summary))
         .route("/lectures/{id}/outline", get(api::outline))
