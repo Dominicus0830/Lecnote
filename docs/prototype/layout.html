@@ -112,7 +112,7 @@ section + section { margin-top: 32px; }
 .ev:hover { background: var(--muted); }
 
 /* 오른쪽 패널 */
-.right { width: 312px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--surface); overflow: auto; transition: margin .2s ease; }
+.right { width: 312px; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--surface); overflow: auto; transition: margin .2s ease; }
 .right.closed { margin-right: -312px; }
 .right.overlay { position: absolute; inset: 0 0 0 auto; z-index: 20; box-shadow: var(--shadow); transition: transform .2s ease, visibility .2s; }
 .right.overlay.closed { margin-right: 0; transform: translateX(100%); visibility: hidden; box-shadow: none; }
@@ -121,6 +121,17 @@ section + section { margin-top: 32px; }
 .rp-head h3 { flex: 1; margin: 0; font-size: 13px; font-weight: 500; }
 .rli { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px; border-radius: 6px; width: 100%; text-align: left; }
 .rli:hover { background: var(--muted); }
+
+/* 오른쪽 패널 맨 아래: 진행 중인 작업 (Claude Desktop의 백그라운드 작업처럼 어느 화면에서나) */
+.jobs { margin-top: auto; border-top: 1px solid var(--border); padding: 12px 16px 16px; }
+.job { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px; border-radius: 6px; width: 100%; text-align: left; }
+.job:hover { background: var(--muted); }
+.job .bar { height: 3px; border-radius: 2px; background: var(--muted); overflow: hidden; margin-top: 4px; }
+.job .bar > i { display: block; height: 100%; background: var(--primary); }
+.stop { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 4px; color: var(--fg2); }
+.stop:hover { background: var(--border); color: var(--fg); }
+.stop i, .stop span { display: block; width: 8px; height: 8px; border-radius: 1px; background: currentColor; }
+.done-list[hidden] { display: none; }
 
 /* 옆 창: 본문 오른쪽에 여는 노트·대화·슬라이드 등. 세로 열 여러 개, 한 열을 위아래로 나누거나 탭으로 겹친다 */
 .panes { display: flex; flex-shrink: 0; min-height: 0; background: var(--bg); }
@@ -144,7 +155,7 @@ section + section { margin-top: 32px; }
 a.open { color: var(--primary); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 
 /* 시안 안내 띠 (실제 앱에는 없음) */
-.proto { position: fixed; right: 12px; bottom: 12px; z-index: 50; font-size: 12px; color: var(--fg2); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; display: flex; gap: 10px; align-items: center; }
+.proto { position: fixed; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 50; font-size: 12px; color: var(--fg2); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; display: flex; gap: 10px; align-items: center; }
 .proto b { color: var(--fg); font-weight: 500; }
 </style>
 </head>
@@ -430,6 +441,23 @@ function calCells() {
   return h
 }
 
+/* 진행 중인 작업 (예시). 누르면 그 작업으로, 네모 = 멈추기 */
+const JOBS = [
+  { title: '03회차 음성 인식', detail: 'GPU · 12분 남음', pct: 42, go: 'lecture:oop2' },
+  { title: '「중간고사」 학습 자료', detail: 'Claude 답하는 중 · 1분 40초', go: 'chat:oop:0' },
+]
+const DONE = [['02회차 슬라이드 정리', '완료', false], ['미분방정식 Canvas 동기화', '파일 목록 권한 없음', true], ['01회차 카드 4장', '완료', false]]
+function rpJobs() {
+  const fail = DONE.filter((d) => d[2]).length
+  return `<div class="jobs"><div class="rp-head"><h3>진행 중인 작업</h3><span class="mono xs subtle">${JOBS.length}</span></div>
+    ${JOBS.map((j) => `<div class="job"><button style="flex:1;min-width:0;text-align:left" data-go="${j.go}">
+        <div style="display:flex;gap:8px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${j.title}</span>${j.pct != null ? `<span class="mono xs muted">${j.pct}%</span>` : ''}</div>
+        <div class="xs subtle">${j.detail}</div>${j.pct != null ? `<div class="bar"><i style="width:${j.pct}%"></i></div>` : ''}</button>
+        <button class="stop" aria-label="${j.title} 멈추기" title="멈추기"><span></span></button></div>`).join('')}
+    <button class="job xs muted" data-toggle-done>${icon('chevron-right')}끝남 <span class="mono">${DONE.length}</span>개${fail ? ` · <span style="color:var(--destructive, #f87171)">${fail}개 실패</span>` : ''}</button>
+    <div class="done-list" hidden>${DONE.map((d) => `<div class="job xs"><span style="flex:1">${d[0]}</span><span class="${d[2] ? '' : 'subtle'}" style="${d[2] ? 'color:#f87171' : ''}">${d[1]}</span></div>`).join('')}</div></div>`
+}
+
 /* 옆 창 내용 (예시) */
 const PANE = {
   note: () => ['중간고사 대비 학습 자료', `<div class="md"><p class="xs muted">시험 대비 · 01·02회차 · Claude</p>
@@ -523,7 +551,7 @@ function go(to, push = true) {
   st.view = to
   $('#crumb').innerHTML = v.crumb.map((c, i) => (i === v.crumb.length - 1 ? `<b>${c}</b>` : `<span class="muted">${c}</span>`)).join(icon('chevron-right'))
   $('#main').innerHTML = `<div class="page ${v.wide ? 'wide' : ''}">${v.main}</div>`
-  $('#right').innerHTML = v.right
+  $('#right').innerHTML = v.right + rpJobs()
   document.querySelectorAll('.side .row[data-go]:not(.subtle)').forEach((b) => b.classList.toggle('on', b.dataset.go === to || (name === 'chat' && b.dataset.go === 'chats:' + arg)))
   // 과목 안 화면이면 그 과목 묶음을 펼친다
   const subj = arg && document.querySelector(`.grp[data-subject="${arg}"]`)
@@ -543,6 +571,8 @@ document.addEventListener('click', (e) => {
   if (sk) { const p = panes.find((q) => q.id === sk.dataset.stack); p.stack = !p.stack; return layout() }
   const pn = e.target.closest('[data-pane]')
   if (pn) return openPane(pn.dataset.pane)
+  const dt = e.target.closest('[data-toggle-done]')
+  if (dt) { const l = dt.nextElementSibling; l.hidden = !l.hidden; dt.querySelector('svg').style.transform = l.hidden ? '' : 'rotate(90deg)'; return }
   const chev = e.target.closest('.chev')
   if (chev) { chev.closest('.grp').classList.toggle('closed'); e.stopPropagation(); return }
   const sec = e.target.closest('.sec')
