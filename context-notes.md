@@ -271,3 +271,18 @@
 - 대기열을 mpsc(메모리)에서 DB로: 순서 바꾸기·재시작 뒤 이어 하기가 되고, 채널은 깨우기 신호만. 꺼내기는 next_queued + claim_job(UPDATE … WHERE status='queued')로 취소와의 경쟁을 막는다.
 - 영상 여러 개를 한 번에 넣으면 PDF를 어느 회차에 붙일지 모호해서 막고, 영상만 여럿이면 파일 이름(숫자 인식) 순으로 회차마다 작업.
 - whisper-rs 0.16 `set_abort_callback_safe`는 user_data를 Box<Box<dyn FnMut>>로 만들고 트램펄린은 *mut F로 읽는다(UB). 처음 시험(대기열의 캐시 없는 작업)에서 daemon이 실행 중 작업마다 죽어 발견. `set_abort_callback` + 직접 트램펄린(&mut &mut dyn FnMut, 스택에서 full() 동안 유효)으로 우회. progress·segment의 safe 콜백은 다른 구현이라 그대로.
+
+## 음성 인식 속도 연구 (2026-11-29, Lecture_05 10:00~20:00, 정답지 v2, RX 9060 XT 8GB Vulkan)
+| 설정 | 1시간 환산 | CER | 비고 |
+|---|---|---|---|
+| large-v3 f16 beam5 (현재) | 20.6분 | 8.33% | 기준 |
+| beam5 + 온도 폴백 끔 | 22.4분 | 72.40% | 반복 환각 폭주(단어 1,084→1,556). 폴백은 필수 |
+| beam3 | 14.1분 | 12.85% | |
+| greedy(beam1) (M1 측정) | 12.2분 | 11.16% | 용어 80%. beam3·q5보다 빠르고 정확 |
+| large-v3 q5_0 beam5 | 15.2분 | 13.21% | 영어 용어를 한글 음차(return→리턴), 군말 증가 |
+| turbo-q8 beam5 (M1) | 7.0분 | 26.76% | 용어 10% |
+| beam5 + VAD(무음 0.1s로 이어 붙임) | 31.5분 | 40.51% | 느려짐. 문장 경계 사라져 긴 세그먼트·군말 |
+| beam5 + VAD(1.5s 넘는 무음만 0.5s로) | 32.1분 | 27.09% | 역시 느려짐 |
+- 말소리 비율(Silero): 10분 구간 73%, 98분 전체 63%. 그런데 무음을 빼도 빨라지지 않음 → 병목은 인코더가 아니라 beam 디코딩(토큰 수에 비례). 무음 창은 원래 빨리 끝난다.
+- whisper-rs의 `state.full`은 whisper_full_with_state라 whisper.cpp 내장 VAD(params.vad)가 안 돈다(whisper_full에만 있음). 직접 잘라 붙이는 구현은 시험 후 지웠다.
+- 결론: 같은 품질로 빨라지는 손잡이는 못 찾음. 품질과 맞바꾸는 선택지 중엔 greedy가 가장 낫다(12.2분, CER 11.16%). 측정 도구: scripts/stt-speed.ps1 (BENCH_MODEL, LECNOTE_BEAM).
