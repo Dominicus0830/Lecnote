@@ -33,7 +33,7 @@ svg.lucide { width: 16px; height: 16px; stroke-width: 1.75; flex-shrink: 0; }
 .ib[aria-pressed="true"] { color: var(--fg); }
 .crumb { display: flex; align-items: center; gap: 6px; margin-left: 8px; min-width: 0; white-space: nowrap; }
 .crumb b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-.body { position: relative; display: flex; min-height: 0; }
+.body { position: relative; display: flex; min-height: 0; overflow: hidden; }
 
 /* 사이드바 */
 .side { width: 264px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); transition: margin .2s ease; }
@@ -154,7 +154,7 @@ section + section { margin-top: 32px; }
             <div class="kids">
               <button class="row" data-go="lecture:oop2"><span class="mono xs subtle">02</span>5주차 Simple if</button>
               <button class="row" data-go="lecture:oop1"><span class="mono xs subtle">01</span>5-2 Selection</button>
-              <button class="row" data-go="chat:oop"><i data-lucide="message-square"></i>학습 대화<span class="end mono">9</span></button>
+              <button class="row" data-go="chats:oop"><i data-lucide="message-square"></i>학습 대화<span class="end mono">9</span></button>
               <button class="row" data-go="cards:oop"><i data-lucide="layers"></i>카드·퀴즈</button>
               <button class="row" data-go="exams:oop"><i data-lucide="target"></i>시험 대비<span class="end mono">D-11</span></button>
             </div>
@@ -174,9 +174,10 @@ section + section { margin-top: 32px; }
 
         <button class="sec" data-sec="recent">최근 대화 <i data-lucide="chevron-down" style="width:14px;height:14px"></i></button>
         <div id="recent">
-          <button class="row" data-go="chat:oop">「중간고사」 학습 자료 만들기</button>
-          <button class="row" data-go="chat:oop">슬라이드 정리본 저장</button>
-          <button class="row" data-go="chat:oop">핵심 카드 4장 만들기</button>
+          <button class="row" data-go="chat:oop:0">「중간고사」 학습 자료 만들기</button>
+          <button class="row" data-go="chat:oop:1">슬라이드 정리본 저장</button>
+          <button class="row" data-go="chat:oop:2">핵심 카드 4장 만들기</button>
+          <button class="row subtle" data-go="chats:oop" style="color:var(--fg3)">모두 보기</button>
         </div>
       </div>
       <div class="side-foot">
@@ -233,6 +234,19 @@ const $ = (s) => document.querySelector(s)
 const S = { oop: ['객체지향프로그래밍', 'var(--s1)'], ode: ['미분방정식 02분반', 'var(--s2)'], oop01: ['객체지향프로그래밍 01분반', 'var(--s3)'] }
 const icon = (n) => `<i data-lucide="${n}"></i>`
 
+/* 학습 대화 예시: 제목, 범위(회차 번호 또는 null = 과목 전체), 마지막 시각, 웹 검색 */
+const CHATS = [
+  ['「중간고사」(2026-12-10) 시험 대비 학습 자료 만들기', null, '04:06', true],
+  ['이 회차 슬라이드마다 정리본 저장', 2, '03:42', false],
+  ['새 대화', null, '03:36', false],
+  ['이 회차 요약 노트와 개념도 만들기', 2, '02:42', false],
+  ['이 회차로 확인 퀴즈 4문항', 2, '02:08', false],
+  ['이 회차로 확인 퀴즈 5문항', 1, '01:41', false],
+  ['핵심을 암기 카드 4장으로', 1, '01:03', false],
+  ['3번 슬라이드 요약', 1, '11.28', false],
+  ['이 과목에 회차가 몇 개 있고 각각 제목이 뭐야?', null, '11.28', false],
+]
+
 /* 화면마다: 경로(머리 줄), 본문, 오른쪽 패널 */
 const V = {
   dashboard: () => ({
@@ -288,11 +302,26 @@ const V = {
       </div>`,
     right: rpLecture(),
   }),
-  chat: () => ({
-    crumb: [S.oop[0], '학습 대화', '「중간고사」 학습 자료 만들기'],
+  chats: (k) => ({
+    crumb: [S[k][0], '학습 대화'],
+    main: `
+      <div class="head" style="align-items:center"><h1>학습 대화</h1><span class="mono muted xs">${CHATS.length}</span><span style="flex:1"></span><button class="btn primary">${icon('plus')}새 대화</button></div>
+      <div style="display:flex;gap:8px;margin-bottom:12px">
+        <div class="btn" style="flex:1;cursor:text;color:var(--fg3)">${icon('search')}대화 제목 검색</div>
+        <div class="btn">범위 모두 ${icon('chevron-down')}</div>
+      </div>
+      <div class="list">${CHATS.map((c, i) => `<button class="li" data-go="chat:${k}:${i}">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c[0]}</span>
+        ${c[3] ? `<span class="xs subtle">${icon('search')}</span>` : ''}
+        <span class="xs muted" style="width:72px">${c[1] ? `<span class="mono">0${c[1]}</span>회차` : '과목 전체'}</span>
+        <span class="mono xs subtle" style="width:44px;text-align:right">${c[2]}</span></button>`).join('')}</div>`,
+    right: rpSubject(k),
+  }),
+  chat: (k, n = 0) => ({
+    crumb: [S.oop[0], '학습 대화', CHATS[n][0]],
     main: `
       <div class="chat" style="min-height:calc(100dvh - 140px)">
-        <div class="msg-u">「중간고사」(2026-12-10) 시험 대비 학습 자료를 만들어 저장해줘. 범위는 01·02회차.</div>
+        <div class="msg-u">${n == 0 ? '「중간고사」(2026-12-10) 시험 대비 학습 자료를 만들어 저장해줘. 범위는 01·02회차.' : CHATS[n][0]}</div>
         <div class="msg-a md">
           <div class="tool">${icon('check')}list_lectures · get_canvas · save_note</div>
           <p>범위 두 회차의 정리본과 카드 6장, 틀린 문항 2개를 근거로 학습 자료를 만들어 <b style="font-weight:500">시험 대비 › 중간고사</b>에 저장했습니다.</p>
@@ -302,7 +331,7 @@ const V = {
         <div class="composer"><div class="box"><textarea placeholder="회차 내용을 묻거나 카드·퀴즈·정리본을 만들게 해 보세요"></textarea><button class="btn primary" aria-label="보내기">${icon('arrow-up')}</button></div>
         <div class="xs subtle" style="padding:6px 4px">범위 과목 전체 · 웹 검색 허용</div></div>
       </div>`,
-    right: rpChat(),
+    right: rpChat(k, n),
   }),
   review: () => ({ crumb: ['오늘 복습'], main: `<div class="head"><h1>오늘 복습</h1><span class="muted mono xs">1 / 4</span></div><div class="stat" style="min-height:220px;justify-content:center;align-items:center;font-size:18px">if 문 뒤에 중괄호가 없으면 몇 문장까지 조건에 묶이나?</div><div style="display:flex;gap:8px;justify-content:center;margin-top:16px"><button class="btn primary">답 보기 <span class="mono xs">Space</span></button></div>`, right: rpToday() }),
 }
@@ -328,8 +357,8 @@ function rpSubject(k) {
       <button class="rli" data-go="exams:${k}"><span style="flex:1">중간고사 <span class="mono muted">D-11</span></span><span class="xs muted">카드 4 · 문항 9</span></button>
     </div>
     <div><div class="rp-head"><h3>학습 대화</h3><button class="ib" aria-label="새 대화">${icon('plus')}</button></div>
-      <button class="rli" data-go="chat:${k}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">「중간고사」 학습 자료 만들기</span><span class="mono xs subtle">04:06</span></button>
-      <button class="rli" data-go="chat:${k}"><span style="flex:1">슬라이드 정리본 저장</span><span class="mono xs subtle">03:42</span></button>
+      ${CHATS.slice(0, 3).map((c, i) => `<button class="rli" data-go="chat:${k}:${i}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c[0]}</span><span class="mono xs subtle">${c[2]}</span></button>`).join('')}
+      <button class="rli xs muted" data-go="chats:${k}">모두 보기 <span class="mono">${CHATS.length}</span></button>
     </div>
     <div><div class="rp-head"><h3>진도</h3></div><div class="xs muted">카드 <span class="mono">6</span> · 첫 시도 정답률 <span class="mono">71%</span></div></div>
   </div>`
@@ -348,8 +377,13 @@ function rpLecture() {
       ${['if 문 형식', '단일 문장 범위', '블록과 중괄호', '비교 vs 대입', '중첩 if'].map((t, i) => `<button class="rli"><span class="mono xs subtle">${i + 1}</span><span style="flex:1">${t}</span></button>`).join('')}
     </div></div>`
 }
-function rpChat() {
+function rpChat(k, n) {
+  /* 대화 화면에서도 옆 대화로 바로 옮길 수 있게 최근 대화를 오른쪽에 */
   return `<div class="rp">
+    <div><div class="rp-head"><h3>다른 대화</h3><button class="ib" aria-label="새 대화">${icon('plus')}</button></div>
+      ${CHATS.slice(0, 5).map((c, i) => `<button class="rli" data-go="chat:${k}:${i}" style="${i == n ? 'background:var(--muted)' : ''}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c[0]}</span><span class="mono xs subtle">${c[2]}</span></button>`).join('')}
+      <button class="rli xs muted" data-go="chats:${k}">모두 보기 <span class="mono">${CHATS.length}</span></button>
+    </div>
     <div><div class="rp-head"><h3>이 대화가 만든 것</h3></div>
       <button class="rli"><i data-lucide="file-text"></i><span style="flex:1">중간고사 대비 학습 자료</span></button>
     </div>
@@ -391,13 +425,13 @@ function toggleSide() { innerWidth < W_ONE ? (st.sideTemp = !st.sideTemp) : (st.
 function toggleRight() { innerWidth < W_TWO ? (st.rightTemp = !st.rightTemp) : (st.right = !st.right); layout() }
 
 function go(to, push = true) {
-  const [name, arg] = to.split(':')
-  const v = (V[name] || V.dashboard)(arg || 'oop')
+  const [name, arg, n] = to.split(':')
+  const v = (V[name] || V.dashboard)(arg || 'oop', n == null ? undefined : Number(n))
   st.view = to
   $('#crumb').innerHTML = v.crumb.map((c, i) => (i === v.crumb.length - 1 ? `<b>${c}</b>` : `<span class="muted">${c}</span>`)).join(icon('chevron-right'))
   $('#main').innerHTML = `<div class="page ${v.wide ? 'wide' : ''}">${v.main}</div>`
   $('#right').innerHTML = v.right
-  document.querySelectorAll('.side .row[data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === to))
+  document.querySelectorAll('.side .row[data-go]:not(.subtle)').forEach((b) => b.classList.toggle('on', b.dataset.go === to || (name === 'chat' && b.dataset.go === 'chats:' + arg)))
   // 과목 안 화면이면 그 과목 묶음을 펼친다
   const subj = arg && document.querySelector(`.grp[data-subject="${arg}"]`)
   if (subj && name !== 'subject') subj.classList.remove('closed')
