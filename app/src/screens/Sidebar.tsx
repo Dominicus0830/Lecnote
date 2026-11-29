@@ -1,6 +1,6 @@
 // 통합 사이드바: 대시보드·캘린더, 과목 묶음(과목 메뉴·삭제), 최근 대화, Canvas 연결. 새 과목 입력 줄과 과목 삭제 확인 창도 여기
 import { useState } from 'react'
-import { CalendarDays, ChevronDown, FileText, Film, Home, Layers, LayoutDashboard, ListChecks, MessageSquare, Plus, School, Target, Trash2, TrendingUp } from 'lucide-react'
+import { CalendarDays, ChevronDown, FileText, Film, Home, Layers, LayoutDashboard, ListChecks, MessageSquare, Paperclip, Plus, School, Target, Trash2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -130,6 +130,7 @@ const TAB_ICON: Record<Tab, typeof Home> = {
   home: Home,
   sessions: Film,
   notes: FileText,
+  materials: Paperclip,
   chats: MessageSquare,
   cards: Layers,
   quiz: ListChecks,

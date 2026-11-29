@@ -256,6 +256,8 @@ export type CanvasItem = {
   local_path: string | null
 }
 /** 캘린더 한 칸: exam은 at = "YYYY-MM-DD"(현지), assignment(마감)·event(Canvas 일정)는 ISO(UTC). id = 시험 id 또는 Canvas id */
+/** 과목 자료 (사용자가 넣은 파일). added_at은 현지 "YYYY-MM-DD HH:MM:SS" */
+export type Material = { id: number; subject_id: number; title: string; path: string; size: number; added_at: string }
 /** 대기열 한 줄: 실행 중(stage·pct 있음) 또는 대기 중, 처리될 순서대로 */
 export type QueueRow = { id: number; lecture_id: number; title: string; status: 'running' | 'queued'; stage: string | null; pct: number | null }
 /** 끝난 처리 작업. status: done | error | cancelled, updated_at은 UTC "YYYY-MM-DD HH:MM:SS" */

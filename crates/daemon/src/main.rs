@@ -5,6 +5,7 @@ mod canvas;
 mod cards;
 mod chat;
 mod exams;
+mod materials;
 mod models;
 mod notes;
 mod pipeline;
@@ -169,6 +170,9 @@ async fn main() {
         .route("/canvas/announcements", get(canvas::recent))
         .route("/subjects/{id}/canvas/files/{file}/download", post(canvas::download))
         .route("/subjects/{id}/canvas/files/{file}/text", get(canvas::file_text))
+        .route("/subjects/{id}/materials", get(materials::list).post(materials::add))
+        .route("/materials/{id}", axum::routing::delete(materials::delete))
+        .route("/materials/{id}/text", get(materials::text))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 

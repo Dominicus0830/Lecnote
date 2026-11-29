@@ -199,6 +199,11 @@ struct AddExam {
     subject: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct ReadMaterial {
+    /// get_materials 목록의 [자료 id]
+    material_id: i64,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct ReadCanvasFile {
     /// get_canvas 파일 목록의 [파일 id]
     file_id: i64,
@@ -515,6 +520,38 @@ impl Lecnote {
         let cut: String = text.chars().take(MAX).collect();
         let more = if n > MAX { format!("\n\n(앞 {MAX}자만. 전체 {n}자)") } else { String::new() };
         ok(format!("# {} ({})\n\n{cut}{more}", v["title"].as_str().unwrap_or(""), v["from"].as_str().unwrap_or("")))
+    }
+
+    #[tool(description = "사용자가 과목에 직접 넣은 자료(주차학습에서 받은 강의노트 PDF 등) 목록. 내용은 read_material로 읽는다.")]
+    async fn get_materials(&self, Parameters(a): Parameters<OptSubject>) -> R {
+        let id = match self.subject_id(a.subject).await {
+            Ok(i) => i,
+            Err(e) => return fail(e),
+        };
+        let list: Vec<Value> = match self.call(Method::GET, &format!("/subjects/{id}/materials"), None).await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(e) => return fail(e),
+        };
+        if list.is_empty() {
+            return ok("과목 자료 없음 (사용자가 과목의 자료 메뉴에 파일을 넣으면 생긴다)");
+        }
+        // 경로는 넣지 않는다 (사용자 폴더 구조가 필요 없음)
+        let ext = |m: &Value| m["path"].as_str().and_then(|p| p.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        ok(list.iter().map(|m| format!("- [자료 id {}] {} ({}, {})", m["id"], m["title"].as_str().unwrap_or(""), ext(m), m["added_at"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n"))
+    }
+
+    #[tool(description = "과목 자료의 글자를 읽는다. material_id는 get_materials의 [자료 id]. PDF는 쪽마다, hwpx·docx·pptx·xlsx는 본문 글자. 길면 앞부분만.")]
+    async fn read_material(&self, Parameters(a): Parameters<ReadMaterial>) -> R {
+        let v: Value = match self.call(Method::GET, &format!("/materials/{}/text", a.material_id), None).await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(e) => return fail(e),
+        };
+        const MAX: usize = 60_000;
+        let text = v["text"].as_str().unwrap_or("");
+        let n = text.chars().count();
+        let cut: String = text.chars().take(MAX).collect();
+        let more = if n > MAX { format!("\n\n(앞 {MAX}자만. 전체 {n}자)") } else { String::new() };
+        ok(format!("# {}\n\n{cut}{more}", v["title"].as_str().unwrap_or("")))
     }
 
     #[tool(description = "시험 등록(시험 대비 탭에 나타남). Canvas 공지·강의계획서에서 찾은 중간·기말·퀴즈를 넣는다. date는 YYYY-MM-DD(현지), lecture_ids는 list_lectures로 확인한 범위 회차 id. 이미 같은 이름의 시험이 있으면 만들지 말 것.")]

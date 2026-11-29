@@ -354,6 +354,8 @@ pub async fn set_limits(State(app): State<App>, Path(id): Path<i64>, Json(b): Js
 /// 과목만 지운다. 회차는 "과목 없음"으로, 용어집 파일은 남긴다 (같은 이름으로 다시 만들면 이어 쓴다).
 pub async fn delete_subject(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
     app.store.lock().unwrap().delete_subject(id).map_err(ise)?;
+    // 과목 자료 사본도 지운다 (기록은 DB에서 함께 지워짐)
+    let _ = std::fs::remove_dir_all(crate::materials::dir(id));
     Ok(Json(json!({ "id": id })))
 }
 

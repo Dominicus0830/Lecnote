@@ -124,6 +124,10 @@ CREATE TABLE IF NOT EXISTS slide_digests (
   lecture_id INTEGER NOT NULL REFERENCES lectures(id) ON DELETE CASCADE, slide_no INTEGER NOT NULL,
   body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (lecture_id, slide_no));
 -- 학습 노트: kind summary(개념 단위 요약) | map(Mermaid 개념도). 본문은 마크다운. Claude가 만들고 앱은 읽기·삭제만
+-- 과목 자료: 사용자가 직접 넣은 파일 (사본은 데이터 폴더 materials/<과목>)
+CREATE TABLE IF NOT EXISTS materials (
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, added_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
   lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
@@ -442,6 +446,21 @@ pub struct CanvasItem {
     pub size: Option<i64>,
     /// 받은 파일 경로
     pub local_path: Option<String>,
+}
+
+/// 과목 자료 한 개 (사용자가 넣은 파일). added_at은 현지 시각
+#[derive(Debug, Serialize)]
+pub struct Material {
+    pub id: i64,
+    pub subject_id: i64,
+    pub title: String,
+    pub path: String,
+    pub size: i64,
+    pub added_at: String,
+}
+
+fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
+    Ok(Material { id: r.get(0)?, subject_id: r.get(1)?, title: r.get(2)?, path: r.get(3)?, size: r.get(4)?, added_at: r.get(5)? })
 }
 
 /// 대기열 한 줄. status: running | queued
@@ -1235,6 +1254,27 @@ impl Store {
         self.conn.query_row(&format!("{NOTE_COLS} WHERE n.id = ?1"), [id], note_row).optional()
     }
 
+    pub fn add_material(&self, subject: i64, title: &str, path: &str, size: i64) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT INTO materials (subject_id, title, path, size) VALUES (?1, ?2, ?3, ?4)", params![subject, title, path, size])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 과목 자료 (최근 먼저)
+    pub fn materials(&self, subject: i64) -> rusqlite::Result<Vec<Material>> {
+        self.conn
+            .prepare("SELECT id, subject_id, title, path, size, added_at FROM materials WHERE subject_id = ?1 ORDER BY id DESC")?
+            .query_map([subject], material_row)?
+            .collect()
+    }
+
+    pub fn material(&self, id: i64) -> rusqlite::Result<Option<Material>> {
+        self.conn.query_row("SELECT id, subject_id, title, path, size, added_at FROM materials WHERE id = ?1", [id], material_row).optional()
+    }
+
+    pub fn delete_material(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM materials WHERE id = ?1", [id]).map(|_| ())
+    }
+
     pub fn delete_note(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM notes WHERE id = ?1", [id]).map(|_| ())
     }
@@ -1905,6 +1945,23 @@ mod tests {
         assert_eq!(s.exam_cards(mid).unwrap().len(), 2, "범위를 바꾸면 카드도 바뀐다");
         s.delete_exam(mid).unwrap();
         assert_eq!(s.note(n).unwrap().unwrap().exam_id, None, "시험을 지워도 자료는 남는다");
+    }
+
+    #[test]
+    fn materials_per_subject_and_cascade() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let a = s.ensure_subject("미분방정식").unwrap();
+        let b = s.ensure_subject("객체지향").unwrap();
+        let m1 = s.add_material(a, "강의노트(1장)_채색", "C:/m/1.pdf", 100).unwrap();
+        let m2 = s.add_material(a, "강의노트(2장)_채색", "C:/m/2.pdf", 200).unwrap();
+        s.add_material(b, "Lab", "C:/m/lab.pdf", 5).unwrap();
+        assert_eq!(s.materials(a).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(), [m2, m1], "최근 먼저, 과목별");
+        assert_eq!(s.material(m1).unwrap().unwrap().title, "강의노트(1장)_채색");
+        s.delete_material(m1).unwrap();
+        assert!(s.material(m1).unwrap().is_none());
+        s.delete_subject(a).unwrap();
+        assert!(s.materials(a).unwrap().is_empty(), "과목을 지우면 자료 기록도");
+        assert_eq!(s.materials(b).unwrap().len(), 1);
     }
 
     #[test]

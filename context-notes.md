@@ -292,3 +292,4 @@
 - 경희대 주차학습은 Canvas 모듈 항목이 전부 ExternalTool(LearningX LTI). 강의노트 PDF는 그 안에 있고 Canvas 토큰으로는 접근 불가. LearningX는 브라우저 로그인 쿠키가 필요(learningx-downloader 방식)라 사용자 지시대로 넣지 않음.
 - 문서 글자: 새 의존성 없이 Windows 기본 tar.exe로 zip(hwpx·docx·pptx·xlsx)을 풀어 본문 XML의 문단 끝만 줄바꿈으로 바꾸고 태그를 걷는다. hwp(바이너리)는 안내만.
 - sync 결과에 module(주차 항목 종류 수)·file_menu(파일 메뉴 오류)를 넣어 원인 확인용으로 둔다. 앱은 표시하지 않는다.
+- 과목 자료: Canvas로 못 가져오는 주차학습 강의노트를 사용자가 받아 넣는 곳. canvas_items에 섞지 않고 materials 테이블(동기화가 통째로 바꾸는 표와 분리). 원본을 옮기거나 지워도 남게 사본 보관. 자료 메뉴를 보는 동안 창에 놓은 파일은 회차 추가 대신 자료로.

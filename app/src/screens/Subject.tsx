@@ -13,6 +13,7 @@ import { DeleteSubjectDialog } from './Sidebar'
 import { Cards } from './Cards'
 import { CanvasTab } from './CanvasTab'
 import { Exams } from './Exams'
+import { Materials } from './Materials'
 import { Notes } from './Notes'
 import { Progress as ProgressTab } from './Progress'
 import { Quizzes, type QuizSource } from './Quizzes'
@@ -90,15 +91,15 @@ type Props = {
   onNote: (id: number) => void
 }
 
-export type Tab = 'home' | 'sessions' | 'notes' | 'chats' | 'cards' | 'quiz' | 'exams' | 'progress' | 'canvas'
+export type Tab = 'home' | 'sessions' | 'notes' | 'materials' | 'chats' | 'cards' | 'quiz' | 'exams' | 'progress' | 'canvas'
 /** 과목 메뉴 묶음 (Canvas는 연결된 과목만) */
 export const GROUPS: { label: string; tabs: Tab[] }[] = [
-  { label: '공부', tabs: ['home', 'sessions', 'notes', 'chats'] },
+  { label: '공부', tabs: ['home', 'sessions', 'notes', 'materials', 'chats'] },
   { label: '연습', tabs: ['cards', 'quiz', 'exams'] },
   { label: '기록', tabs: ['progress'] },
   { label: '연결', tabs: ['canvas'] },
 ]
-export const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', exams: '시험 대비', progress: '진도', canvas: 'Canvas', chats: '학습 대화' }
+export const TAB_NAME: Record<Tab, string> = { home: '홈', sessions: '회차', cards: '카드', quiz: '퀴즈', notes: '노트', materials: '자료', exams: '시험 대비', progress: '진도', canvas: 'Canvas', chats: '학습 대화' }
 
 export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenChat, onNewChat, tab: tab0, onTab: setTab, onReview, onExamReview, onQuiz, onNote }: Props) {
   // 과목 없는 묶음엔 홈(대화)이 없다
@@ -117,7 +118,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
   const search = useRef<HTMLInputElement>(null)
   // 과목 화면에 파일을 놓으면 이 과목 회차 추가 창을 연다
   useEffect(() => {
-    if (!isTauri || adding || !subject) return
+    if (!isTauri || adding || !subject || tab === 'materials') return
     let un = () => {}
     getCurrentWebview()
       .onDragDropEvent((e) => {
@@ -128,7 +129,7 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       })
       .then((u) => (un = u))
     return () => un()
-  }, [adding, subject])
+  }, [adding, subject, tab])
 
   // "/" 검색, Ctrl+N 회차 추가 (P5)
   useEffect(() => {
@@ -257,6 +258,12 @@ export function Subject({ subject, lectures, onOpen, onChanged, chats, onOpenCha
       {subject && tab === 'notes' && (
         <div id="panel-notes">
           <Notes subjectId={subject.id} onOpen={onNote} />
+        </div>
+      )}
+
+      {subject && tab === 'materials' && (
+        <div id="panel-materials">
+          <Materials subjectId={subject.id} />
         </div>
       )}
 

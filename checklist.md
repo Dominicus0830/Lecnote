@@ -266,3 +266,4 @@
 - [x] 파일 목록 = 파일 메뉴 + 주차(모듈)의 Canvas 파일 + 과제 설명 속 첨부 링크(/files/ID). 파일 메뉴가 막혀도(학생 401) 첨부는 하나씩 가져옴. 출처(주차 이름·"과제 첨부: …")를 함께 저장·표시 (테스트, 실제: 미분방정식 4개·객체지향 14개)
 - [x] 파일 글자 읽기 GET /subjects/{id}/canvas/files/{file}/text: PDF(쪽마다), hwpx·docx·pptx·xlsx(Windows tar로 풀어 XML 글자), 텍스트·코드. hwp는 못 읽는다고 안내. MCP read_canvas_file, get_canvas 파일 목록에 [파일 id]·출처 (테스트, 실제 대화에서 3차 과제 pdf·hwpx 읽음)
 - [x] 확인: 주차학습(강의노트 PDF·강의 영상)은 Canvas 모듈의 ExternalTool(학교 학습 도구 LearningX)이라 Canvas 토큰으로 못 가져옴 (미분방정식 16주 5개, 객체지향 13개 모두 ExternalTool)
+- [x] 과목 자료(직접 추가): 과목 메뉴 "자료"에서 파일 고르기·끌어다 놓기 → 데이터 폴더 materials/<과목>에 사본(같은 이름은 "(2)"), 목록·삭제(사본만). Claude는 get_materials → read_material(PDF·hwpx·docx·pptx·xlsx·텍스트). 과목을 지우면 사본 폴더도 (테스트, 실제 daemon에서 24쪽 PDF 읽기·삭제 확인, 화면 확인)
