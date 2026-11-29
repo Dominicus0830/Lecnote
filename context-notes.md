@@ -286,3 +286,9 @@
 - 말소리 비율(Silero): 10분 구간 73%, 98분 전체 63%. 그런데 무음을 빼도 빨라지지 않음 → 병목은 인코더가 아니라 beam 디코딩(토큰 수에 비례). 무음 창은 원래 빨리 끝난다.
 - whisper-rs의 `state.full`은 whisper_full_with_state라 whisper.cpp 내장 VAD(params.vad)가 안 돈다(whisper_full에만 있음). 직접 잘라 붙이는 구현은 시험 후 지웠다.
 - 결론: 같은 품질로 빨라지는 손잡이는 못 찾음. 품질과 맞바꾸는 선택지 중엔 greedy가 가장 낫다(12.2분, CER 11.16%). 측정 도구: scripts/stt-speed.ps1 (BENCH_MODEL, LECNOTE_BEAM).
+
+## M22 Canvas 파일 (2026-11-29)
+- 학생 토큰으로 /courses/:id/files는 401이지만 /courses/:id/files/:fid(개별)는 열린다. 그래서 과제 설명 HTML의 /files/ID 링크와 모듈 File 항목을 하나씩 읽는다.
+- 경희대 주차학습은 Canvas 모듈 항목이 전부 ExternalTool(LearningX LTI). 강의노트 PDF는 그 안에 있고 Canvas 토큰으로는 접근 불가. LearningX는 브라우저 로그인 쿠키가 필요(learningx-downloader 방식)라 사용자 지시대로 넣지 않음.
+- 문서 글자: 새 의존성 없이 Windows 기본 tar.exe로 zip(hwpx·docx·pptx·xlsx)을 풀어 본문 XML의 문단 끝만 줄바꿈으로 바꾸고 태그를 걷는다. hwp(바이너리)는 안내만.
+- sync 결과에 module(주차 항목 종류 수)·file_menu(파일 메뉴 오류)를 넣어 원인 확인용으로 둔다. 앱은 표시하지 않는다.

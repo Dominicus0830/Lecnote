@@ -199,6 +199,13 @@ struct AddExam {
     subject: Option<String>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct ReadCanvasFile {
+    /// get_canvas 파일 목록의 [파일 id]
+    file_id: i64,
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct OptSubject {
     /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
     subject: Option<String>,
@@ -474,8 +481,14 @@ impl Lecnote {
             out += &format!("{head}\n");
             for i in list {
                 let date = i["due_at"].as_str().map(|d| format!(" (마감 {d})")).or(i["at"].as_str().map(|d| format!(" ({d})"))).unwrap_or_default();
+                if kind == "file" {
+                    // 파일은 id와 출처(주차·과제 첨부)만. 내용은 read_canvas_file로
+                    let from = i["body"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" · {b}")).unwrap_or_default();
+                    out += &format!("- [파일 id {}] {}{from}\n", i["canvas_id"], i["title"].as_str().unwrap_or(""));
+                    continue;
+                }
                 out += &format!("- {}{date}\n", i["title"].as_str().unwrap_or(""));
-                // 본문은 길면 자른다 (토큰 절약). 파일은 제목만
+                // 본문은 길면 자른다 (토큰 절약)
                 let body: String = i["body"].as_str().unwrap_or("").chars().take(if kind == "syllabus" { 6000 } else { 1500 }).collect();
                 if !body.is_empty() {
                     out += &format!("  {}\n", body.replace('\n', "\n  "));
@@ -483,6 +496,25 @@ impl Lecnote {
             }
         }
         ok(out)
+    }
+
+    #[tool(description = "Canvas 파일(강의노트·과제 첨부 등)의 글자를 읽는다. file_id는 get_canvas 파일 목록의 [파일 id]. PDF는 쪽마다, hwpx·docx·pptx·xlsx는 본문 글자. 처음 읽으면 Canvas에서 받아 둔다. 길면 앞부분만.")]
+    async fn read_canvas_file(&self, Parameters(a): Parameters<ReadCanvasFile>) -> R {
+        let id = match self.subject_id(a.subject).await {
+            Ok(i) => i,
+            Err(e) => return fail(e),
+        };
+        let v: Value = match self.call(Method::GET, &format!("/subjects/{id}/canvas/files/{}/text", a.file_id), None).await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(e) => return fail(e),
+        };
+        // 강의노트 한 장(수십 쪽)은 다 넣되, 교재 통째는 잘라 토큰을 아낀다
+        const MAX: usize = 60_000;
+        let text = v["text"].as_str().unwrap_or("");
+        let n = text.chars().count();
+        let cut: String = text.chars().take(MAX).collect();
+        let more = if n > MAX { format!("\n\n(앞 {MAX}자만. 전체 {n}자)") } else { String::new() };
+        ok(format!("# {} ({})\n\n{cut}{more}", v["title"].as_str().unwrap_or(""), v["from"].as_str().unwrap_or("")))
     }
 
     #[tool(description = "시험 등록(시험 대비 탭에 나타남). Canvas 공지·강의계획서에서 찾은 중간·기말·퀴즈를 넣는다. date는 YYYY-MM-DD(현지), lecture_ids는 list_lectures로 확인한 범위 회차 id. 이미 같은 이름의 시험이 있으면 만들지 말 것.")]

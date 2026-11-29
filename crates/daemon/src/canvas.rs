@@ -238,16 +238,27 @@ pub async fn sync(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value
     let course = course_of(&app, id)?;
     let since = "2000-01-01";
     let mut result = serde_json::Map::new();
-    let jobs: [(&str, String); 4] = [
+    let jobs: [(&str, String); 3] = [
         ("announcement", format!("/api/v1/announcements?context_codes[]=course_{course}&start_date={since}&per_page=50")),
         ("assignment", format!("/api/v1/courses/{course}/assignments?per_page=50&order_by=due_at")),
-        ("file", format!("/api/v1/courses/{course}/files?per_page=50&sort=updated_at&order=desc")),
         // all_events=true: 날짜 범위 없이 과목 일정 전부 (과제 마감은 assignment에서)
         ("event", format!("/api/v1/calendar_events?context_codes[]=course_{course}&type=event&all_events=true&per_page=50")),
     ];
+    // 파일 메뉴 밖의 파일: (파일 id, 어디서 왔는지) — 주차(모듈)와 과제 설명의 첨부 링크
+    let mut wanted: Vec<(i64, String)> = Vec::new();
     for (kind, path) in jobs {
         let items = match get_all(&path).await {
-            Ok(v) => v.iter().filter_map(|x| to_item(kind, x)).collect::<Vec<_>>(),
+            Ok(v) => {
+                if kind == "assignment" {
+                    for x in &v {
+                        let name = x["name"].as_str().unwrap_or("과제");
+                        for f in file_ids(x["description"].as_str().unwrap_or("")) {
+                            wanted.push((f, format!("과제 첨부: {name}")));
+                        }
+                    }
+                }
+                v.iter().filter_map(|x| to_item(kind, x)).collect::<Vec<_>>()
+            }
             Err(e) => {
                 result.insert(kind.into(), json!({ "error": e }));
                 continue;
@@ -257,6 +268,7 @@ pub async fn sync(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value
         app.store.lock().unwrap().replace_canvas_items(id, kind, &items).map_err(ise)?;
         result.insert(kind.into(), json!({ "count": n }));
     }
+    sync_files(&app, id, course, wanted, &mut result).await?;
     // 강의계획서는 과목 정보의 syllabus_body (없으면 건너뜀)
     match get_all(&format!("/api/v1/courses/{course}?include[]=syllabus_body")).await {
         Ok(v) => {
@@ -274,6 +286,77 @@ pub async fn sync(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value
         }
     }
     Ok(Json(Value::Object(result)))
+}
+
+/// 파일 목록 = 파일 메뉴(학생에게 막힌 과목이 많다) + 주차(모듈)의 파일 + 과제 첨부. 모듈·첨부 파일은 하나씩 정보를 읽는다(잠긴 주차는 건너뜀)
+async fn sync_files(app: &App, id: i64, course: i64, mut wanted: Vec<(i64, String)>, result: &mut serde_json::Map<String, Value>) -> Res<()> {
+    let mut files: Vec<CanvasItem> = Vec::new();
+    let menu = get_all(&format!("/api/v1/courses/{course}/files?per_page=50&sort=updated_at&order=desc")).await;
+    match &menu {
+        Ok(v) => files.extend(v.iter().filter_map(|x| to_item("file", x))),
+        Err(e) => {
+            result.insert("file_menu".into(), json!({ "error": e }));
+        }
+    }
+    match get_all(&format!("/api/v1/courses/{course}/modules?include[]=items&per_page=50")).await {
+        Ok(mods) => {
+            // 주차 항목 종류 수 (파일이 안 보일 때 원인 확인용: ExternalTool이면 학교 학습 도구 안에 있다)
+            let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+            for it in mods.iter().flat_map(|m| m["items"].as_array().into_iter().flatten()) {
+                *kinds.entry(it["type"].as_str().unwrap_or("?").to_string()).or_default() += 1;
+            }
+            result.insert("module".into(), json!({ "modules": mods.len(), "items": kinds }));
+            for m in &mods {
+                let week = m["name"].as_str().unwrap_or("주차");
+                for it in m["items"].as_array().into_iter().flatten().filter(|it| it["type"] == "File") {
+                    if let Some(f) = it["content_id"].as_i64() {
+                        wanted.insert(0, (f, week.to_string()));
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            result.insert("module".into(), json!({ "error": e }));
+        }
+    }
+    let mut seen: std::collections::HashSet<i64> = files.iter().map(|f| f.canvas_id).collect();
+    for (f, from) in wanted {
+        if !seen.insert(f) {
+            // 파일 메뉴에도 있는 파일: 어디서 왔는지만 붙인다
+            if let Some(it) = files.iter_mut().find(|i| i.canvas_id == f && i.body.is_empty()) {
+                it.body = from;
+            }
+            continue;
+        }
+        if let Ok(v) = get_all(&format!("/api/v1/courses/{course}/files/{f}")).await
+            && let Some(mut it) = v.first().and_then(|x| to_item("file", x))
+        {
+            it.body = from;
+            files.push(it);
+        }
+    }
+    // 파일 메뉴도 막히고 다른 데서도 못 찾았으면 이전 목록을 지우지 않는다
+    if files.is_empty() && menu.is_err() {
+        return Ok(());
+    }
+    let n = files.len();
+    app.store.lock().unwrap().replace_canvas_items(id, "file", &files).map_err(ise)?;
+    result.insert("file".into(), json!({ "count": n }));
+    Ok(())
+}
+
+/// 과제 설명 HTML 속 Canvas 파일 링크(…/files/123…)의 id. 같은 파일은 한 번
+fn file_ids(html: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    for (i, _) in html.match_indices("/files/") {
+        let n: String = html[i + 7..].chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(v) = n.parse() {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
 }
 
 fn to_item(kind: &str, x: &Value) -> Option<CanvasItem> {
@@ -349,7 +432,95 @@ pub async fn items(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<
 
 /// 파일 받기 → <home>/canvas/<과목>/<이름>. 받은 경로를 돌려준다 (회차 추가에서 PDF로 쓸 수 있게)
 pub async fn download(State(app): State<App>, Path((id, file)): Path<(i64, i64)>) -> Res<Json<Value>> {
-    let course = course_of(&app, id)?;
+    let p = fetch_file(&app, id, file).await?;
+    Ok(Json(json!({ "path": p })))
+}
+
+/// 받은 파일의 글자 (Claude가 읽는다). 아직 안 받았으면 먼저 받는다. PDF는 쪽마다, hwpx·docx·pptx·xlsx는 안의 XML에서
+pub async fn file_text(State(app): State<App>, Path((id, file)): Path<(i64, i64)>) -> Res<Json<Value>> {
+    let item = app
+        .store
+        .lock()
+        .unwrap()
+        .canvas_items(id, Some("file"))
+        .map_err(ise)?
+        .into_iter()
+        .find(|i| i.canvas_id == file)
+        .ok_or((StatusCode::NOT_FOUND, "파일이 없습니다. 다시 동기화하세요.".into()))?;
+    let path = match item.local_path.filter(|p| std::path::Path::new(p).is_file()) {
+        Some(p) => p,
+        None => fetch_file(&app, id, file).await?,
+    };
+    let text = tokio::task::spawn_blocking(move || extract_text(std::path::Path::new(&path))).await.map_err(ise)?.map_err(bad)?;
+    Ok(Json(json!({ "title": item.title, "from": item.body, "text": text })))
+}
+
+/// 파일 형식별 글자 뽑기. 새 의존성 없이: PDF는 pdfium, zip 문서는 Windows 기본 tar.exe로 풀어 XML 태그를 걷어낸다
+pub fn extract_text(path: &std::path::Path) -> Result<String, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "pdf" => {
+            crate::pipeline::ensure_pdfium()?;
+            let pages = lecnote_pdf::load(path, 16).map_err(|e| format!("PDF를 읽지 못했습니다: {e}"))?;
+            Ok(pages.iter().enumerate().map(|(i, p)| format!("[{}쪽]\n{}", i + 1, p.text.trim())).collect::<Vec<_>>().join("\n\n"))
+        }
+        "txt" | "md" | "csv" | "c" | "cc" | "cpp" | "h" | "hpp" | "py" | "java" | "js" | "ts" | "rs" | "json" | "m" | "r" => {
+            Ok(String::from_utf8_lossy(&std::fs::read(path).map_err(|e| e.to_string())?).into_owned())
+        }
+        "hwpx" | "docx" | "pptx" | "xlsx" => {
+            let dir = home().join("tmp").join(format!("x{}", std::process::id() as u64 * 1000 + rand_small()));
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let mut cmd = std::process::Command::new("tar");
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+            let st = cmd.arg("-xf").arg(path).arg("-C").arg(&dir).status().map_err(|e| format!("압축을 풀지 못했습니다: {e}"))?;
+            let text = if st.success() { Ok(zip_doc_text(&dir, &ext)) } else { Err("문서 압축을 풀지 못했습니다.".to_string()) };
+            let _ = std::fs::remove_dir_all(&dir);
+            text
+        }
+        "hwp" => Err("hwp(옛 한글 형식)는 읽을 수 없습니다. Canvas에서 hwpx나 PDF로 받을 수 있으면 그걸 쓰세요.".into()),
+        _ => Err(format!("{ext} 파일은 글자를 읽을 수 없습니다.")),
+    }
+}
+
+/// 임시 폴더 이름이 겹치지 않게 (같은 프로세스에서 동시에 두 파일)
+fn rand_small() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 푼 zip 문서에서 본문 XML을 순서대로 읽어 글자만 (문단 끝은 줄바꿈)
+fn zip_doc_text(dir: &std::path::Path, ext: &str) -> String {
+    let (sub, prefix) = match ext {
+        "hwpx" => ("Contents", "section"),
+        "docx" => ("word", "document"),
+        "pptx" => ("ppt/slides", "slide"),
+        _ => ("xl", "sharedStrings"),
+    };
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join(sub))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "xml") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefix)))
+        .collect();
+    // section10이 section2 뒤에 오게 숫자 순서
+    let num = |p: &std::path::PathBuf| p.file_stem().map(|s| s.to_string_lossy().chars().filter(char::is_ascii_digit).collect::<String>().parse::<u32>().unwrap_or(0)).unwrap_or(0);
+    files.sort_by_key(num);
+    files
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .map(|x| {
+            // 문단·표 칸 끝을 줄바꿈으로 바꾼 뒤 태그를 걷는다 (html_text가 p·div 등만 알아서 미리 바꿔 둔다)
+            let x = ["</hp:p>", "</w:p>", "</a:p>", "</si>"].iter().fold(x, |acc, t| acc.replace(t, "<br>"));
+            html_text(&x)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+async fn fetch_file(app: &App, id: i64, file: i64) -> Res<String> {
+    let course = course_of(app, id)?;
     let item = app
         .store
         .lock()
@@ -381,7 +552,7 @@ pub async fn download(State(app): State<App>, Path((id, file)): Path<(i64, i64)>
     std::fs::write(&path, &bytes).map_err(ise)?;
     let p = path.to_string_lossy().to_string();
     app.store.lock().unwrap().set_canvas_file_path(id, file, &p).map_err(ise)?;
-    Ok(Json(json!({ "path": p })))
+    Ok(p)
 }
 
 #[cfg(test)]
@@ -414,6 +585,24 @@ mod tests {
         assert_eq!(unauthorized(false, r#"{"status":"unauthorized","errors":[{"message":"user not authorized to perform that action"}]}"#), perm);
         assert!(unauthorized(false, r#"{"errors":[{"message":"Invalid access token."}]}"#).contains("토큰"));
         assert!(unauthorized(true, "").contains("토큰"));
+    }
+
+    #[test]
+    fn assignment_links_give_file_ids() {
+        let h = r#"<p>첨부: <a href="https://khcanvas.khu.ac.kr/courses/9/files/123/download?wrap=1" data-api-endpoint="https://khcanvas.khu.ac.kr/api/v1/courses/9/files/123">과제4.hwpx</a> <a href="/courses/9/files/456?verifier=x">풀이.pdf</a></p>"#;
+        assert_eq!(file_ids(h), [123, 456], "같은 파일은 한 번, 순서대로");
+        assert!(file_ids("<p>첨부 없음</p>").is_empty());
+    }
+
+    #[test]
+    fn zip_documents_become_text() {
+        let dir = std::env::temp_dir().join(format!("lecnote-zipdoc-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Contents")).unwrap();
+        std::fs::write(dir.join("Contents/section0.xml"), r#"<hs:sec><hp:p><hp:run><hp:t>4차 과제</hp:t></hp:run></hp:p><hp:p><hp:t>5장 4&amp;5절</hp:t></hp:p></hs:sec>"#).unwrap();
+        std::fs::write(dir.join("Contents/section10.xml"), "<hp:p><hp:t>끝</hp:t></hp:p>").unwrap();
+        std::fs::write(dir.join("Contents/section2.xml"), "<hp:p><hp:t>둘째</hp:t></hp:p>").unwrap();
+        assert_eq!(zip_doc_text(&dir, "hwpx"), "4차 과제\n5장 4&5절\n\n둘째\n\n끝", "문단은 줄, 구역은 숫자 순서");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -261,3 +261,8 @@
 - [x] 버그: whisper-rs 0.16 set_abort_callback_safe가 이중 Box를 구체 타입으로 읽어(UB) 인식 시작 즉시 daemon이 죽거나 멈춤 → 직접 트램펄린. 148f71f 설치 파일에 이 버그가 들어 있었음 → 다시 빌드
 - [x] 회차 추가 "빠른 처리" 켜기/끄기(기억): greedy(beam 1). 10분 실측 1시간 20.6분 → 12.2분, CER 8.33% → 11.16%, 용어 90% → 80%
 - [x] 속도 연구 실험 파일 정리(q5_0·Silero 모델, bench 결과 12개, 로그). 결과는 context-notes 표
+
+## M22 Canvas 파일 넓히기 (2026-11-29)
+- [x] 파일 목록 = 파일 메뉴 + 주차(모듈)의 Canvas 파일 + 과제 설명 속 첨부 링크(/files/ID). 파일 메뉴가 막혀도(학생 401) 첨부는 하나씩 가져옴. 출처(주차 이름·"과제 첨부: …")를 함께 저장·표시 (테스트, 실제: 미분방정식 4개·객체지향 14개)
+- [x] 파일 글자 읽기 GET /subjects/{id}/canvas/files/{file}/text: PDF(쪽마다), hwpx·docx·pptx·xlsx(Windows tar로 풀어 XML 글자), 텍스트·코드. hwp는 못 읽는다고 안내. MCP read_canvas_file, get_canvas 파일 목록에 [파일 id]·출처 (테스트, 실제 대화에서 3차 과제 pdf·hwpx 읽음)
+- [x] 확인: 주차학습(강의노트 PDF·강의 영상)은 Canvas 모듈의 ExternalTool(학교 학습 도구 LearningX)이라 Canvas 토큰으로 못 가져옴 (미분방정식 16주 5개, 객체지향 13개 모두 ExternalTool)

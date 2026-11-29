@@ -51,9 +51,11 @@ export function CanvasTab({ subject, onChanged, onOpenChat }: { subject: Subject
     postJson<Record<string, { count?: number; error?: string }>>(`/subjects/${subject.id}/canvas/sync`, {})
       .then(
         (r) => {
-          const name: Record<string, string> = { announcement: '공지', assignment: '과제·퀴즈', file: '파일', syllabus: '강의계획서' }
+          // file_menu(파일 메뉴, 학생에게 막힌 과목이 많다)·module(주차 항목 수)은 안내하지 않는다: 파일은 주차·과제 첨부에서도 모은다
+          const name: Record<string, string> = { announcement: '공지', assignment: '과제·퀴즈', event: '일정', file: '파일', syllabus: '강의계획서' }
           setSyncMsg(
             Object.entries(r)
+              .filter(([k]) => k in name)
               .map(([k, v]) => (v.error ? `${name[k]} 못 가져옴(${v.error})` : `${name[k]} ${v.count}`))
               .join(' · '),
           )
@@ -164,11 +166,15 @@ export function CanvasTab({ subject, onChanged, onOpenChat }: { subject: Subject
         <h2 className="flex h-8 items-center border-b text-xs text-muted-foreground">
           파일 <span className="ml-1 font-mono">{of('file').length}</span>
         </h2>
-        {items && of('file').length === 0 && <p className="py-3 text-muted-foreground">파일이 없거나 학생에게 파일 목록이 열려 있지 않습니다.</p>}
+        {items && of('file').length === 0 && <p className="py-3 text-muted-foreground">파일이 없습니다. 파일 메뉴·주차의 Canvas 파일·과제 첨부를 모읍니다. 학교 학습 도구(주차학습) 안의 강의노트는 가져올 수 없습니다.</p>}
         <ul>
           {of('file').map((f) => (
             <li key={f.canvas_id} className="flex h-10 items-center gap-3 border-b">
-              <span className="min-w-0 flex-1 truncate">{f.title}</span>
+              <span className="min-w-0 flex-1 truncate" title={f.body || undefined}>
+                {f.title}
+                {/* 어디서 왔는지: 주차 이름 또는 "과제 첨부: …" */}
+                {f.body && <span className="ml-2 text-xs text-muted-foreground">{f.body}</span>}
+              </span>
               <span className="shrink-0 font-mono text-xs text-muted-foreground">{f.size != null ? bytes(f.size) : ''}</span>
               <span className="shrink-0 font-mono text-xs text-muted-foreground">{local(f.at).slice(0, 5)}</span>
               {f.local_path ? (
