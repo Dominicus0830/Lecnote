@@ -16,6 +16,9 @@ use lecnote_client::{Daemon, Method};
 use std::sync::Arc;
 
 type R = Result<CallToolResult, ErrorData>;
+/// 쪽 이미지 여러 장 (한 번에 최대 4쪽: 쪽당 이미지 토큰이 커서)
+const MAX_VIEW: usize = 4;
+
 
 fn ok(t: impl Into<String>) -> R {
     Ok(CallToolResult::success(vec![ContentBlock::text(t.into())]))
@@ -195,6 +198,19 @@ struct AddExam {
     /// 범위 회차 id 목록
     #[serde(default)]
     lecture_ids: Vec<i64>,
+    /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
+    subject: Option<String>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ViewPages {
+    /// get_canvas의 [파일 id] (Canvas 파일) — material_id와 둘 중 하나
+    file_id: Option<i64>,
+    /// get_materials의 [자료 id] (직접 넣은 자료) — file_id와 둘 중 하나
+    material_id: Option<i64>,
+    /// 첫 쪽 (1부터)
+    from: usize,
+    /// 마지막 쪽 (생략하면 from 한 쪽). 한 번에 4쪽까지
+    to: Option<usize>,
     /// 과목 이름. 세션 범위가 정해져 있으면 생략 가능
     subject: Option<String>,
 }
@@ -519,7 +535,8 @@ impl Lecnote {
         let n = text.chars().count();
         let cut: String = text.chars().take(MAX).collect();
         let more = if n > MAX { format!("\n\n(앞 {MAX}자만. 전체 {n}자)") } else { String::new() };
-        ok(format!("# {} ({})\n\n{cut}{more}", v["title"].as_str().unwrap_or(""), v["from"].as_str().unwrap_or("")))
+        let scan = if v["scanned"] == true { format!("\n\n(이 PDF는 글자 층이 거의 없는 스캔·필기본입니다. 전체 {}쪽. 내용은 view_pages로 쪽 이미지를 보세요(한 번에 4쪽까지).)", v["pages"]) } else { String::new() };
+        ok(format!("# {} ({})\n\n{cut}{more}{scan}", v["title"].as_str().unwrap_or(""), v["from"].as_str().unwrap_or("")))
     }
 
     #[tool(description = "사용자가 과목에 직접 넣은 자료(주차학습에서 받은 강의노트 PDF 등) 목록. 내용은 read_material로 읽는다.")]
@@ -551,7 +568,43 @@ impl Lecnote {
         let n = text.chars().count();
         let cut: String = text.chars().take(MAX).collect();
         let more = if n > MAX { format!("\n\n(앞 {MAX}자만. 전체 {n}자)") } else { String::new() };
-        ok(format!("# {}\n\n{cut}{more}", v["title"].as_str().unwrap_or("")))
+        let scan = if v["scanned"] == true { format!("\n\n(이 PDF는 글자 층이 거의 없는 스캔·필기본입니다. 전체 {}쪽. 내용은 view_pages로 쪽 이미지를 보세요(한 번에 4쪽까지).)", v["pages"]) } else { String::new() };
+        ok(format!("# {}\n\n{cut}{more}{scan}", v["title"].as_str().unwrap_or("")))
+    }
+
+    #[tool(description = "PDF 쪽을 이미지로 본다(스캔·필기 강의노트처럼 글자 층이 없을 때, 수식·그림을 볼 때). file_id(get_canvas) 또는 material_id(get_materials) 중 하나와 쪽 범위. 한 번에 4쪽까지 — 쪽당 사용량이 크니 필요한 쪽만.")]
+    async fn view_pages(&self, Parameters(a): Parameters<ViewPages>) -> R {
+        let to = a.to.unwrap_or(a.from).max(a.from);
+        if a.from == 0 || to - a.from + 1 > MAX_VIEW {
+            return fail(format!("쪽은 1부터, 한 번에 {MAX_VIEW}쪽까지 볼 수 있습니다."));
+        }
+        let base = match (a.file_id, a.material_id) {
+            (Some(f), None) => match self.subject_id(a.subject).await {
+                Ok(id) => format!("/subjects/{id}/canvas/files/{f}/page"),
+                Err(e) => return fail(e),
+            },
+            (None, Some(m)) => format!("/materials/{m}/page"),
+            _ => return fail("file_id와 material_id 중 하나만 주세요."),
+        };
+        let mut out = Vec::new();
+        for p in a.from..=to {
+            match self.call(Method::GET, &format!("{base}/{p}"), None).await {
+                Ok(r) => match r.bytes().await {
+                    Ok(b) => {
+                        out.push(ContentBlock::text(format!("{p}쪽")));
+                        out.push(ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(&b), "image/jpeg"));
+                    }
+                    Err(e) => return fail(e.to_string()),
+                },
+                // 범위를 넘으면 거기서 멈춘다 (앞 쪽은 돌려줌)
+                Err(e) if !out.is_empty() => {
+                    out.push(ContentBlock::text(e));
+                    break;
+                }
+                Err(e) => return fail(e),
+            }
+        }
+        Ok(CallToolResult::success(out))
     }
 
     #[tool(description = "시험 등록(시험 대비 탭에 나타남). Canvas 공지·강의계획서에서 찾은 중간·기말·퀴즈를 넣는다. date는 YYYY-MM-DD(현지), lecture_ids는 list_lectures로 확인한 범위 회차 id. 이미 같은 이름의 시험이 있으면 만들지 말 것.")]

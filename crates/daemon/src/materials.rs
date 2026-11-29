@@ -72,10 +72,18 @@ pub async fn delete(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Val
     Ok(Json(json!({ "id": id })))
 }
 
+/// 자료(PDF)의 한 쪽 이미지
+pub async fn page(State(app): State<App>, Path((id, page)): Path<(i64, usize)>) -> Result<([(axum::http::header::HeaderName, &'static str); 1], Vec<u8>), (StatusCode, String)> {
+    let m = app.store.lock().unwrap().material(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "자료가 없습니다.".into()))?;
+    let jpg = tokio::task::spawn_blocking(move || crate::canvas::page_jpeg(std::path::Path::new(&m.path), page)).await.map_err(ise)?.map_err(bad)?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], jpg))
+}
+
 /// 자료의 글자 (Canvas 파일과 같은 추출기)
 pub async fn text(State(app): State<App>, Path(id): Path<i64>) -> Res<Json<Value>> {
     let m = app.store.lock().unwrap().material(id).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "자료가 없습니다.".into()))?;
     let path = m.path.clone();
     let text = tokio::task::spawn_blocking(move || crate::canvas::extract_text(std::path::Path::new(&path))).await.map_err(ise)?.map_err(bad)?;
-    Ok(Json(json!({ "title": m.title, "text": text })))
+    let (pages, scanned) = crate::canvas::text_shape(&text);
+    Ok(Json(json!({ "title": m.title, "text": text, "pages": pages, "scanned": scanned })))
 }

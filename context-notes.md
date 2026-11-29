@@ -296,3 +296,4 @@
 - 정정: 주차학습은 Canvas 토큰만으로 LearningX API를 부르면 400이지만, Canvas API의 sessionless_launch(외부 도구, 과목 메뉴)로 받은 실행 주소의 LTI 폼을 제출하면 LearningX가 xn_api_token 쿠키를 준다. 그걸 Bearer로 /learningx/api/v1/courses/:id/modules?include_detail=true. 항목의 content_data.item_content_data(content_id, content_type pdf/movie, file_name). 원본은 commons.khu.ac.kr content.php의 content_download_uri(로그인 없이). learningx-downloader 코드를 들이지 않고 같은 원리만 직접 구현(사용자 "그냥 일단 줘봐").
 - 실행 폼·접속 쿠키는 같은 출처(khcanvas)로만 보내고 메모리에서만 쓴다. 항목 보기(items/view) 실행은 열람·출석 기록에 닿을 수 있어 과목 메뉴(course_menu) 실행을 쓴다.
 - 강의 영상도 같은 목록에 movie로 있다(4주1차시 46분 등) → 나중에 회차 처리에 바로 넣을 수 있음.
+- 스캔·필기 PDF: OCR 대신 Claude 비전(MCP 이미지)으로. 판정은 글자 수/쪽 < 30. 이미지 인코더는 새 의존성 없이 ffmpeg(rawvideo rgba → mjpeg). 한 번에 4쪽 제한(쪽당 이미지 토큰이 큼), 안내문에 "범위를 좁힌 뒤"를 넣음. 실측 대화 입력 165k(대부분 캐시), 출력 419.

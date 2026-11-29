@@ -171,9 +171,11 @@ async fn main() {
         .route("/canvas/announcements", get(canvas::recent))
         .route("/subjects/{id}/canvas/files/{file}/download", post(canvas::download))
         .route("/subjects/{id}/canvas/files/{file}/text", get(canvas::file_text))
+        .route("/subjects/{id}/canvas/files/{file}/page/{page}", get(canvas::file_page))
         .route("/subjects/{id}/materials", get(materials::list).post(materials::add))
         .route("/materials/{id}", axum::routing::delete(materials::delete))
         .route("/materials/{id}/text", get(materials::text))
+        .route("/materials/{id}/page/{page}", get(materials::page))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
 

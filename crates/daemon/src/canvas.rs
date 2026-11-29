@@ -468,7 +468,15 @@ pub async fn file_text(State(app): State<App>, Path((id, file)): Path<(i64, i64)
         None => fetch_file(&app, id, file).await?,
     };
     let text = tokio::task::spawn_blocking(move || extract_text(std::path::Path::new(&path))).await.map_err(ise)?.map_err(bad)?;
-    Ok(Json(json!({ "title": item.title, "from": item.body, "text": text })))
+    let (pages, scanned) = text_shape(&text);
+    Ok(Json(json!({ "title": item.title, "from": item.body, "text": text, "pages": pages, "scanned": scanned })))
+}
+
+/// PDF 글자 결과의 쪽 수와 "글자 층이 거의 없음(스캔·필기)" 여부: 쪽당 30자 미만
+pub fn text_shape(text: &str) -> (usize, bool) {
+    let pages = text.matches("쪽]\n").count();
+    let chars = text.chars().filter(|c| c.is_alphanumeric()).count();
+    (pages, pages > 0 && chars < pages * 30)
 }
 
 /// 파일 형식별 글자 뽑기. 새 의존성 없이: PDF는 pdfium, zip 문서는 Windows 기본 tar.exe로 풀어 XML 태그를 걷어낸다
@@ -497,6 +505,57 @@ pub fn extract_text(path: &std::path::Path) -> Result<String, String> {
         "hwp" => Err("hwp(옛 한글 형식)는 읽을 수 없습니다. Canvas에서 hwpx나 PDF로 받을 수 있으면 그걸 쓰세요.".into()),
         _ => Err(format!("{ext} 파일은 글자를 읽을 수 없습니다.")),
     }
+}
+
+/// PDF 한 쪽(1부터)을 JPEG로. 새 의존성 없이 RGBA를 ffmpeg(이미 필수)로 넘겨 인코딩한다. 가로 1100px이면 필기도 읽힌다
+pub fn page_jpeg(path: &std::path::Path, page: usize) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    if path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some("pdf") {
+        return Err("쪽 이미지는 PDF만 볼 수 있습니다.".into());
+    }
+    crate::pipeline::ensure_pdfium()?;
+    let (rgba, w, h, n) = lecnote_pdf::render_page(path, page.saturating_sub(1), 1100).map_err(|e| format!("PDF를 그리지 못했습니다: {e}"))?;
+    if page == 0 || page > n {
+        return Err(format!("{page}쪽이 없습니다 (전체 {n}쪽)."));
+    }
+    let mut cmd = std::process::Command::new("ffmpeg");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let mut child = cmd
+        .args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-i", "-", "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ffmpeg 실행 실패: {e}"))?;
+    // stdin을 다른 스레드에서 써야 stdout이 차서 서로 막히지 않는다
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(&rgba));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err("쪽 이미지를 만들지 못했습니다.".into());
+    }
+    Ok(out.stdout)
+}
+
+/// 받은 Canvas 파일(PDF)의 한 쪽 이미지 (아직 안 받았으면 받는다)
+pub async fn file_page(State(app): State<App>, Path((id, file, page)): Path<(i64, i64, usize)>) -> Result<([(axum::http::header::HeaderName, &'static str); 1], Vec<u8>), (StatusCode, String)> {
+    let item = app
+        .store
+        .lock()
+        .unwrap()
+        .canvas_items(id, Some("file"))
+        .map_err(ise)?
+        .into_iter()
+        .find(|i| i.canvas_id == file)
+        .ok_or((StatusCode::NOT_FOUND, "파일이 없습니다. 다시 동기화하세요.".into()))?;
+    let path = match item.local_path.filter(|p| std::path::Path::new(p).is_file()) {
+        Some(p) => p,
+        None => fetch_file(&app, id, file).await?,
+    };
+    let jpg = tokio::task::spawn_blocking(move || page_jpeg(std::path::Path::new(&path), page)).await.map_err(ise)?.map_err(bad)?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], jpg))
 }
 
 /// 임시 폴더 이름이 겹치지 않게 (같은 프로세스에서 동시에 두 파일)
@@ -601,6 +660,14 @@ mod tests {
         assert_eq!(unauthorized(false, r#"{"status":"unauthorized","errors":[{"message":"user not authorized to perform that action"}]}"#), perm);
         assert!(unauthorized(false, r#"{"errors":[{"message":"Invalid access token."}]}"#).contains("토큰"));
         assert!(unauthorized(true, "").contains("토큰"));
+    }
+
+    #[test]
+    fn scanned_pdf_is_detected() {
+        assert_eq!(text_shape("[1쪽]\n\n\n[2쪽]\ndx+C"), (2, true), "쪽당 글자가 거의 없으면 스캔");
+        let full = format!("[1쪽]\n{}", "미분방정식의 해".repeat(10));
+        assert_eq!(text_shape(&full), (1, false));
+        assert_eq!(text_shape("hwpx 본문"), (0, false), "PDF가 아니면 판정 안 함");
     }
 
     #[test]

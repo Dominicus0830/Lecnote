@@ -39,6 +39,16 @@ pub fn load(path: &Path, width: i32) -> Result<Vec<Page>, PdfiumError> {
     Ok(out)
 }
 
+/// 한 쪽(0부터)을 가로 `width`px 컬러로 그린다 → (RGBA, 가로, 세로, 전체 쪽 수). 스캔·필기 PDF를 Claude에게 이미지로 보여 줄 때
+pub fn render_page(path: &Path, index: usize, width: i32) -> Result<(Vec<u8>, usize, usize, usize), PdfiumError> {
+    let pdfium = PDFIUM.get().expect("lecnote_pdf::init을 먼저 호출");
+    let doc = pdfium.load_pdf_from_file(path, None)?;
+    let n = doc.pages().len() as usize;
+    let page = doc.pages().get(index.min(n.saturating_sub(1)) as PdfPageIndex)?;
+    let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(width))?;
+    Ok((bmp.as_rgba_bytes().to_vec(), bmp.width() as usize, bmp.height() as usize, n))
+}
+
 /// 쪽 수와 첫 쪽 크기(pt). 렌더링 없이 열기만 → 수백 쪽 교재도 빠르다 (첨부 자동 분류용).
 pub fn info(path: &Path) -> Result<(usize, f32, f32), PdfiumError> {
     let pdfium = PDFIUM.get().expect("lecnote_pdf::init을 먼저 호출");
