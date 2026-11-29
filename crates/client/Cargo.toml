@@ -8,4 +8,4 @@ lecnote-core = { path = "../core" }
 # daemon 로컬 HTTP 호출. TLS 불필요(127.0.0.1)라 기본 기능 끔
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde_json = "1"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "sync"] }

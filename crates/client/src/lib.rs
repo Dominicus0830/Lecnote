@@ -10,11 +10,14 @@ pub struct Daemon {
     pub http: reqwest::Client,
     /// 꺼져 있을 때 띄울 lecnote-daemon.exe
     exe: PathBuf,
+    /// 동시 호출(앱 시작 때 목록 두 개)이 각자 daemon을 띄우지 않게 확인·실행을 한 번에 하나씩
+    /// ponytail: 프로세스 안에서만 막는다. MCP와 앱이 같은 순간 띄우면 여전히 둘, 그때는 daemon 쪽 단일 실행 잠금
+    starting: tokio::sync::Mutex<()>,
 }
 
 impl Daemon {
     pub fn new(exe: PathBuf) -> Self {
-        Self { http: reqwest::Client::new(), exe }
+        Self { http: reqwest::Client::new(), exe, starting: tokio::sync::Mutex::new(()) }
     }
 
     /// daemon.json(포트, 토큰, pid)을 매번 읽는다 → daemon이 재시작돼도 따라간다.
@@ -30,6 +33,7 @@ impl Daemon {
     /// 살아 있는 daemon의 (주소, 토큰). 없으면 띄운다.
     /// 클라이언트(MCP 세션, 앱 창)가 닫혀도 1시간짜리 인식은 계속돼야 하므로 분리 프로세스로 (PROMPT 3장).
     pub async fn ensure(&self) -> Result<(String, String), String> {
+        let _one = self.starting.lock().await;
         if let Some((base, tok, _)) = Self::conn() {
             if self.alive(&base, &tok).await {
                 return Ok((base, tok));
