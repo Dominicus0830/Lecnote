@@ -266,3 +266,8 @@
 - 빌드 스크립트: PowerShell 5.1은 BOM 없는 UTF-8 한글을 깨뜨리고, ErrorActionPreference Stop이면 cargo stderr에서 멈춘다 → BOM + Continue + $LASTEXITCODE.
 - .cargo/config의 target-cpu=native 때문에 설치본은 이 PC CPU용. 다른 PC 배포가 필요하면 빼고 다시 빌드.
 - 주의: Claude 데스크톱(MSIX) 안의 셸에서 설치·실행하면 %LOCALAPPDATA%·%APPDATA% 쓰기가 Packages\Claude_*\LocalCache로 가상화된다. 설치 확인을 거기서 하면 실제 시스템엔 설치되지 않는다(바탕화면 바로 가기만 진짜). 설치와 모델 정션 만들기는 사용자가 Claude 밖에서 해야 한다. 2026-11-29 가상화된 시험 설치는 지움.
+
+## M21 대기열·CMD 창 (2026-11-29)
+- 대기열을 mpsc(메모리)에서 DB로: 순서 바꾸기·재시작 뒤 이어 하기가 되고, 채널은 깨우기 신호만. 꺼내기는 next_queued + claim_job(UPDATE … WHERE status='queued')로 취소와의 경쟁을 막는다.
+- 영상 여러 개를 한 번에 넣으면 PDF를 어느 회차에 붙일지 모호해서 막고, 영상만 여럿이면 파일 이름(숫자 인식) 순으로 회차마다 작업.
+- whisper-rs 0.16 `set_abort_callback_safe`는 user_data를 Box<Box<dyn FnMut>>로 만들고 트램펄린은 *mut F로 읽는다(UB). 처음 시험(대기열의 캐시 없는 작업)에서 daemon이 실행 중 작업마다 죽어 발견. `set_abort_callback` + 직접 트램펄린(&mut &mut dyn FnMut, 스택에서 full() 동안 유효)으로 우회. progress·segment의 safe 콜백은 다른 구현이라 그대로.

@@ -32,7 +32,8 @@ use tokio_stream::{Stream, StreamExt, wrappers::BroadcastStream};
 struct App {
     token: Arc<String>,
     store: Arc<Mutex<Store>>,
-    queue: mpsc::Sender<(i64, i64, JobSpec)>,
+    /// 작업 스레드 깨우기 (대기열 자체는 DB jobs: status queued, prio 순)
+    queue: mpsc::Sender<()>,
     bus: Bus,
     chats: chat::Chats,
 }
@@ -49,23 +50,36 @@ async fn main() {
 
     let bus = Bus::new();
 
-    // 작업 스레드: 큐에서 하나씩 꺼내 처리 (GPU 작업 동시 1개). 자기 DB 연결을 따로 쓴다 (WAL).
-    let (qtx, qrx) = mpsc::channel::<(i64, i64, JobSpec)>();
+    // 작업 스레드: DB 대기열(prio 순)에서 하나씩 꺼내 처리 (GPU 작업 동시 1개). 자기 DB 연결을 따로 쓴다 (WAL).
+    // 대기열이 DB에 있어서 순서를 바꿀 수 있고, 앱을 껐다 켜도 대기 중 작업은 이어서 처리한다
+    let (qtx, qrx) = mpsc::channel::<()>();
     {
         let (bus, db) = (bus.clone(), db.clone());
         std::thread::spawn(move || {
             let mut store = Store::open(&db).expect("DB 열기 실패");
+            if let Ok(n @ 1..) = store.interrupt_running() {
+                eprintln!("[daemon] 지난번 실행 중이던 작업 {n}개를 중단으로 표시");
+            }
             let mut w = Worker::new(bus.clone());
-            for (job, lecture, spec) in qrx {
-                // 대기 중에 취소한 작업은 꺼내자마자 끝낸다
-                if bus.cancelled(job) {
-                    let _ = store.set_job(job, "cancelled", None);
-                    let _ = store.set_lecture_status(lecture, after_cancel(&store, lecture));
-                    bus.emit(job, "job", "error", 0.0, CANCELLED);
-                    bus.cancel.lock().unwrap().remove(&job);
+            loop {
+                let Some((job, lecture, spec)) = store.next_queued().ok().flatten() else {
+                    // 대기열이 비었으면 새 작업이 들어올 때까지 잔다
+                    if qrx.recv().is_err() {
+                        break;
+                    }
+                    continue;
+                };
+                // 그사이 취소됐으면(대기 중 취소는 API가 DB에 바로 적는다) 건너뛴다
+                if !store.claim_job(job).unwrap_or(false) {
                     continue;
                 }
-                let _ = store.set_job(job, "running", None);
+                let spec: JobSpec = match serde_json::from_str(&spec) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = store.set_job(job, "error", Some(&e.to_string()));
+                        continue;
+                    }
+                };
                 let _ = store.set_lecture_status(lecture, "processing");
                 match w.run(&mut store, job, lecture, &spec) {
                     Ok(()) => {
@@ -104,6 +118,8 @@ async fn main() {
         .route("/jobs/{id}/retry", post(retry_job))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/recent", get(recent_jobs))
+        .route("/jobs/queue", get(job_queue))
+        .route("/jobs/{id}/move", post(move_job))
         .route("/models/status", get(models::status))
         .route("/models/download", post(models::download))
         .route("/lectures", get(api::lectures))
@@ -200,7 +216,7 @@ async fn create_job(State(app): State<App>, Json(spec): Json<JobSpec>) -> Result
         (lecture, s.add_job(lecture, &spec_json).map_err(ise)?)
     };
     app.bus.emit(job, "job", "queued", 0.0, "");
-    app.queue.send((job, lecture, spec)).map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "작업 스레드 종료됨".into()))?;
+    app.queue.send(()).map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "작업 스레드 종료됨".into()))?;
     // 같은 파일을 다시 넣으면 기존 강의에 붙으므로 실제 제목을 돌려준다
     let title: String = app.store.lock().unwrap().conn.query_row("SELECT title FROM lectures WHERE id = ?1", [lecture], |r| r.get(0)).unwrap_or(title);
     Ok(Json(json!({ "job": job, "lecture": lecture, "title": title })))
@@ -224,12 +240,48 @@ async fn cancel_job(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<
     let row = app.store.lock().unwrap().job_row(id).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
     match row {
         None => Err((StatusCode::NOT_FOUND, "작업 없음".into())),
-        Some((s, _)) if s == "queued" || s == "running" => {
+        // 대기 중이면 바로 취소로 적는다 (작업 스레드는 claim_job에서 건너뜀)
+        Some((s, _)) if s == "queued" => {
+            let st = app.store.lock().unwrap();
+            st.set_job(id, "cancelled", None).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+            if let Some((lecture, _)) = st.job_spec(id).ok().flatten() {
+                let _ = st.set_lecture_status(lecture, after_cancel(&st, lecture));
+            }
+            app.bus.emit(id, "job", "error", 0.0, CANCELLED);
+            Ok(Json(json!({ "id": id })))
+        }
+        Some((s, _)) if s == "running" => {
             app.bus.cancel.lock().unwrap().insert(id);
             Ok(Json(json!({ "id": id })))
         }
         Some(_) => Err((StatusCode::CONFLICT, "이미 끝난 작업입니다.".into())),
     }
+}
+
+/// 대기열: 실행 중(단계·진행률 포함) + 대기 중, 처리될 순서대로
+async fn job_queue(State(app): State<App>) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
+    let rows = app.store.lock().unwrap().queue().map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    let last = app.bus.last.lock().unwrap();
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| {
+                let ev = last.get(&r.id).filter(|_| r.status == "running");
+                json!({ "id": r.id, "lecture_id": r.lecture_id, "title": r.title, "status": r.status, "stage": ev.map(|e| e.stage), "pct": ev.map(|e| e.pct) })
+            })
+            .collect(),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct MoveReq {
+    /// -1 = 한 칸 앞, 1 = 한 칸 뒤, 0 = 맨 앞
+    dir: i32,
+}
+
+/// 대기 중 작업 순서 바꾸기. 못 움직이면(실행 중·맨 끝) 409
+async fn move_job(State(app): State<App>, Path(id): Path<i64>, Json(m): Json<MoveReq>) -> Result<Json<Value>, (StatusCode, String)> {
+    let moved = app.store.lock().unwrap().move_job(id, m.dir).map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    if moved { Ok(Json(json!({ "id": id }))) } else { Err((StatusCode::CONFLICT, "더 옮길 수 없습니다.".into())) }
 }
 
 #[derive(serde::Deserialize)]
@@ -245,7 +297,11 @@ async fn recent_jobs(State(app): State<App>, axum::extract::Query(q): axum::extr
 
 /// 미디어 길이(초). ffprobe 컨테이너 메타데이터만 읽어서 1시간 영상도 수십 ms.
 fn probe_duration(p: &std::path::Path) -> Option<f64> {
-    let out = std::process::Command::new("ffprobe")
+    let mut cmd = std::process::Command::new("ffprobe");
+    // CREATE_NO_WINDOW: 콘솔 없는 daemon이 띄우면 실행마다 CMD 창이 열린다
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let out = cmd
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
         .arg(p)
         .output()
@@ -254,7 +310,7 @@ fn probe_duration(p: &std::path::Path) -> Option<f64> {
 }
 
 /// 메모리(이번 daemon 실행)의 마지막 이벤트, 없으면 DB의 작업 상태.
-/// DB에 running/queued로 남아 있는데 메모리에 없으면 daemon이 처리 도중 꺼진 것 → 중단으로 알린다.
+/// DB에 running으로 남아 있는데 메모리에 없으면 daemon이 처리 도중 꺼진 것 → 중단으로 알린다. queued는 계속 대기.
 fn current(app: &App, id: i64) -> Option<Ev> {
     if let Some(e) = app.bus.last.lock().unwrap().get(&id).cloned() {
         return Some(e);
@@ -264,6 +320,8 @@ fn current(app: &App, id: i64) -> Option<Ev> {
         "done" => ("done", String::new()),
         "error" => ("error", error.unwrap_or_default()),
         "cancelled" => ("error", CANCELLED.to_string()),
+        // 대기열은 DB에 있어서 daemon을 다시 켜도 그대로 기다린다
+        "queued" => ("queued", String::new()),
         _ => ("error", "daemon이 처리 도중 종료되어 중단되었습니다.".to_string()),
     };
     Some(Ev { job: id, stage: "job", state, pct: 0.0, msg, t: 0, seq: 0 })

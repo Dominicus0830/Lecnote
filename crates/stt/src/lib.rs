@@ -56,7 +56,7 @@ impl Stt {
         initial_prompt: Option<&str>,
         on_progress: impl FnMut(i32) + 'static,
         mut on_segment: impl FnMut(i64, String) + 'static,
-        should_abort: impl FnMut() -> bool + 'static,
+        mut should_abort: impl FnMut() -> bool + 'static,
     ) -> Result<Vec<Segment>, WhisperError> {
         // state는 호출마다 새로 만든다. 모델 가중치는 ctx에 있어서 재로드 없음.
         let mut state = self.ctx.create_state()?;
@@ -76,7 +76,19 @@ impl Stt {
         fp.set_print_timestamps(false);
         fp.set_print_special(false);
         fp.set_progress_callback_safe(on_progress);
-        fp.set_abort_callback_safe(should_abort);
+        // whisper-rs 0.16의 set_abort_callback_safe는 이중 Box 포인터를 구체 클로저 타입으로 읽어(UB) 인식 시작 즉시 죽는다.
+        // 그래서 직접 트램펄린을 둔다. 클로저는 이 함수의 스택에 있고 state.full()이 끝날 때까지 살아 있다
+        unsafe extern "C" fn abort_tramp(ud: *mut std::ffi::c_void) -> bool {
+            // SAFETY: ud는 아래에서 넘긴 &mut &mut dyn FnMut() -> bool, full() 동안만 쓰인다
+            let f = unsafe { &mut *(ud as *mut &mut dyn FnMut() -> bool) };
+            f()
+        }
+        let mut abort_fn: &mut dyn FnMut() -> bool = &mut should_abort;
+        // SAFETY: 포인터는 state.full() 반환 전까지 유효 (같은 스코프)
+        unsafe {
+            fp.set_abort_callback(Some(abort_tramp));
+            fp.set_abort_callback_user_data(&mut abort_fn as *mut &mut dyn FnMut() -> bool as *mut std::ffi::c_void);
+        }
         fp.set_segment_callback_safe_lossy(move |d: whisper_rs::SegmentCallbackData| {
             on_segment(d.start_timestamp * 10, d.text.trim().to_owned())
         });
@@ -128,6 +140,9 @@ fn group_words(toks: &[(Vec<u8>, f32)]) -> Vec<Word> {
 /// `range`: (시작초, 길이초). 1시간 = 약 230MB 메모리 (whisper가 전체 버퍼를 한 번에 받으므로 스트리밍 이득 없음).
 pub fn decode_pcm(media: &Path, range: Option<(f64, f64)>) -> std::io::Result<Vec<f32>> {
     let mut ff = Command::new("ffmpeg");
+    // CREATE_NO_WINDOW: 콘솔 없는 daemon이 띄우면 실행마다 CMD 창이 열린다
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut ff, 0x0800_0000);
     ff.args(["-v", "error"]);
     if let Some((ss, t)) = range {
         ff.args(["-ss", &ss.to_string(), "-t", &t.to_string()]); // -i 앞의 -ss는 빠른 seek

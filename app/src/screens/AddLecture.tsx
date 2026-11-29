@@ -1,4 +1,4 @@
-// ② 회차 추가: 드롭 또는 파일 선택 → 역할 자동 분류(고칠 수 있음) → 제목 → 시작. 과목은 연 화면의 과목
+// ② 회차 추가: 드롭 또는 파일 선택 → 역할 자동 분류(고칠 수 있음) → 제목 → 시작. 영상·녹음이 여럿이면 파일마다 회차로 대기열에. 과목은 연 화면의 과목
 import { useEffect, useState } from 'react'
 import { FileUp, X } from 'lucide-react'
 import { open as pickFiles } from '@tauri-apps/plugin-dialog'
@@ -70,21 +70,31 @@ export function AddLecture({ open, subject, initial, onClose, onStarted }: Props
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, files])
 
-  const media = files.filter((f) => MEDIA.includes(f.role))
+  // 여러 개면 파일 이름 순(1주차, 2주차 …)으로 대기열에 넣는다
+  const media = files.filter((f) => MEDIA.includes(f.role)).sort((a, b) => baseName(a.path).localeCompare(baseName(b.path), 'ko', { numeric: true }))
   const audioOnly = media.length === 1 && media[0].role === 'audio'
   const hasSlides = files.some((f) => f.role === 'slides')
-  const canStart = media.length === 1 && !busy
+  const pdfCount = files.filter((f) => f.role === 'slides' || f.role === 'textbook').length
+  // 영상이 여럿일 때 PDF를 어느 회차에 붙일지 모르므로 막는다
+  const many = media.length > 1
+  const canStart = media.length > 0 && !(many && pdfCount > 0) && !busy
 
   const start = async () => {
     setBusy(true)
     try {
       const pdfs = files.filter((f) => f.role === 'slides' || f.role === 'textbook').map((f) => f.path)
-      const r = await postJson<{ job: number; lecture: number; title: string }>('/jobs', {
-        media: media[0].path,
-        pdfs,
-        subject,
-        title: title.trim() || null,
-      })
+      // 첫 파일의 처리 화면으로 가고, 나머지는 대기열(오른쪽 패널)에서 차례로 처리된다
+      let r: { job: number; lecture: number; title: string } | null = null
+      for (const m of media) {
+        const one = await postJson<{ job: number; lecture: number; title: string }>('/jobs', {
+          media: m.path,
+          pdfs: many ? [] : pdfs,
+          subject,
+          title: many ? null : title.trim() || null,
+        })
+        r ??= one
+      }
+      if (!r) return
       onStarted(
         {
           id: r.lecture,
@@ -199,10 +209,15 @@ export function AddLecture({ open, subject, initial, onClose, onStarted }: Props
         {audioOnly && !hasSlides && (
           <p className="text-xs text-muted-foreground">화면 없음 · 슬라이드 PDF를 같이 넣으면 슬라이드별로 나뉩니다.</p>
         )}
-        {media.length > 1 && <p className="text-xs text-destructive">영상이나 녹음 파일은 하나만 넣어 주세요.</p>}
+        {many && pdfCount === 0 && (
+          <p className="text-xs text-muted-foreground">
+            영상·녹음 <span className="font-mono">{media.length}</span>개를 파일마다 회차로 만들어 이름 순서대로 처리합니다. 처리는 하나씩 차례로 진행됩니다.
+          </p>
+        )}
+        {many && pdfCount > 0 && <p className="text-xs text-destructive">영상이 여러 개일 때는 슬라이드·교재 PDF를 함께 넣을 수 없습니다. PDF는 회차마다 따로 추가하세요.</p>}
         {files.length > 0 && media.length === 0 && <p className="text-xs text-muted-foreground">영상이나 녹음 파일을 넣어 주세요.</p>}
 
-        <label className="flex flex-col gap-1">
+        <label className={many ? 'hidden' : 'flex flex-col gap-1'}>
           <span className="text-xs text-muted-foreground">제목 (선택)</span>
           <Input
             value={title}
@@ -218,7 +233,7 @@ export function AddLecture({ open, subject, initial, onClose, onStarted }: Props
             취소
           </Button>
           <Button disabled={!canStart} onClick={start}>
-            처리 시작
+            {many ? `${media.length}개 처리 시작` : '처리 시작'}
           </Button>
         </DialogFooter>
       </DialogContent>

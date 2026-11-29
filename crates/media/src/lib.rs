@@ -38,6 +38,9 @@ pub fn scan_frames(media: &Path, fps: f32, crop: Option<Crop>, range: Option<(f6
     vf += &format!("fps={fps},scale={TS}:{TS}:flags=area,format=gray");
 
     let mut cmd = Command::new("ffmpeg");
+    // CREATE_NO_WINDOW: 콘솔 없는 daemon이 띄우면 실행마다 CMD 창이 열린다
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     cmd.args(["-v", "error"]);
     if let Some((ss, t)) = range {
         cmd.args(["-ss", &ss.to_string(), "-t", &t.to_string()]);
@@ -242,7 +245,11 @@ pub fn detect_slides(h: &[Hash], thr: u32, stable: usize, same: impl Fn(usize, u
 
 /// 시각 `t`초의 프레임을 가로 `width`px webp로 저장.
 pub fn extract_webp(media: &Path, t: f64, width: u32, out: &Path) -> std::io::Result<()> {
-    let st = Command::new("ffmpeg")
+    let mut cmd = Command::new("ffmpeg");
+    // CREATE_NO_WINDOW: 콘솔 없는 daemon이 띄우면 실행마다 CMD 창이 열린다
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let st = cmd
         .args(["-v", "error", "-y", "-ss", &format!("{t:.3}")])
         .arg("-i")
         .arg(media)

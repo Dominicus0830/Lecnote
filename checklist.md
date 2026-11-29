@@ -253,3 +253,9 @@
 - [x] 이 컴퓨터: %APPDATA%\lecnote\models → E:\...\lecnote\models 정션(모델 다시 받지 않음). 설치본은 새 데이터로 시작
 - [x] 설치 시험: 파일 5개(앱·daemon·MCP·pdfium·uninstall), daemon 1개, 모델 인식, pdfium 로드(24쪽), Claude Code 인식 확인. 단 Claude 앱 샌드박스 안이라 가상화된 위치에 설치돼 지움
 - [x] 사용자가 Claude 밖에서 설치: 설치 폴더에서 실행·daemon 1개·pdfium·Claude Code·Canvas(자격 증명 관리자) 확인. 모델은 정션 대신 앱의 모델 받기로 C:에 받기로 함 ffmpeg·Claude Code는 따로 설치돼 있어야 함. 빌드에 target-cpu=native라 다른 PC에선 안 돌 수 있음
+
+## M21 CMD 창·작업 대기열 (2026-11-29)
+- [x] 처리 중 CMD 창: 콘솔 없는 daemon(DETACHED)이 ffmpeg·ffprobe를 띄우면 창마다 새 콘솔 → CREATE_NO_WINDOW (media 2곳, stt, daemon ffprobe. claude는 이미 적용) (실행 중 ffmpeg 창 없음 확인)
+- [x] 작업 대기열: DB 대기열(jobs.prio), 작업 스레드는 next_queued→claim_job(취소와 겹치면 한쪽만), 앱을 다시 켜도 대기 중은 이어서·실행 중이던 것은 중단 표시. GET /jobs/queue(단계·진행률), POST /jobs/{id}/move(-1·1·맨 앞) (테스트, 실제 daemon에서 순서 바꾸기 확인)
+- [x] 오른쪽 패널: 대기열 순서대로 실행 중(단계·%)·대기 n, 맨 앞/위/아래, 취소. 회차 추가에 영상 여러 개 → 파일 이름 순으로 회차마다 대기열
+- [x] 버그: whisper-rs 0.16 set_abort_callback_safe가 이중 Box를 구체 타입으로 읽어(UB) 인식 시작 즉시 daemon이 죽거나 멈춤 → 직접 트램펄린. 148f71f 설치 파일에 이 버그가 들어 있었음 → 다시 빌드

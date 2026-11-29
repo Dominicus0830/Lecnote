@@ -1,7 +1,7 @@
 // 오른쪽 패널(Claude Desktop의 정보 칸): 화면마다 맞는 정보 + 맨 아래 진행 중인 작업(처리 취소, 답 멈추기, 끝난 작업)
 import { useEffect, useState } from 'react'
-import { ChevronRight, Columns2, Plus } from 'lucide-react'
-import { errText, getJson, postJson, type Chat, type JobRow, type Lecture, type Note, type Subject } from '@/lib/api'
+import { ArrowUpToLine, ChevronDown, ChevronRight, ChevronUp, Columns2, Plus } from 'lucide-react'
+import { errText, getJson, postJson, type Chat, type JobRow, type Lecture, type QueueRow, type Note, type Subject } from '@/lib/api'
 import { when } from '@/lib/format'
 import { Notices, Soon } from './Dashboard'
 import type { Tab } from './Subject'
@@ -26,6 +26,8 @@ type Props = {
 }
 
 const RECENT = 5
+/** 처리 단계 이름 (처리 중 화면과 같은 말) */
+const STAGE: Record<string, string> = { audio: '오디오', stt: '음성 인식', slides: '슬라이드', match: 'PDF 맞추기', align: '정렬' }
 const head = 'mb-1 flex h-7 items-center gap-1 text-sm font-medium'
 const item = 'flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-muted/60'
 
@@ -79,19 +81,33 @@ function Jobs({ lectures, chats, onOpenLecture, onOpenChat }: { lectures: Lectur
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<JobRow[]>([])
   const [showDone, setShowDone] = useState(false)
-  const running = lectures.filter((l) => (l.status === 'processing' || l.status === 'new') && l.last_job != null)
+  const [queue, setQueue] = useState<QueueRow[]>([])
   const busy = (chats ?? []).filter((c) => c.busy)
-  // 처리 중인 작업 수가 바뀌면(끝났거나 새로 시작) 끝난 목록도 다시 읽는다
+  const loadQueue = () => getJson<QueueRow[]>('/jobs/queue').then(setQueue, () => {})
+  // 회차 목록(상태)이 바뀌면 대기열도 다시, 대기열이 있으면 2초마다 진행률
+  const busyLectures = lectures.filter((l) => l.status === 'processing' || l.status === 'new').length
+  useEffect(() => {
+    loadQueue()
+  }, [busyLectures])
+  useEffect(() => {
+    if (!queue.length) return
+    const t = setInterval(loadQueue, 2000)
+    return () => clearInterval(t)
+  }, [queue.length])
+  // 대기열 길이가 바뀌면(끝났거나 새로 들어옴) 끝난 목록도 다시 읽는다
   useEffect(() => {
     getJson<JobRow[]>('/jobs/recent?limit=10').then(setDone, () => {})
-  }, [running.length])
+  }, [queue.length])
+  const act = (label: string, run: () => Promise<unknown>) => run().then(loadQueue, (e) => setError(`${label}하지 못했습니다. ${errText(e)}`))
+  const small = 'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent'
+  let waiting = 0
   const failed = done.filter((j) => j.status === 'error').length
   const stopBtn = (label: string, run: () => Promise<unknown>) => (
     <button
       aria-label={label}
       title={label}
       className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-      onClick={() => run().catch((e) => setError(`${label}하지 못했습니다. ${errText(e)}`))}
+      onClick={() => act(label, run)}
     >
       <span className="block size-2 rounded-[1px] bg-current" />
     </button>
@@ -99,18 +115,48 @@ function Jobs({ lectures, chats, onOpenLecture, onOpenChat }: { lectures: Lectur
   return (
     <section className="max-h-[50%] overflow-auto border-t px-4 pt-3 pb-4">
       <h3 className={head}>
-        진행 중인 작업 <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">{running.length + busy.length}</span>
+        진행 중인 작업 <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">{queue.length + busy.length}</span>
       </h3>
-      {running.length + busy.length === 0 && <p className="px-2 text-xs text-muted-foreground">진행 중인 작업이 없습니다.</p>}
-      {running.map((l) => (
-        <div key={`l${l.id}`} className="flex items-center">
-          <button className={item} onClick={() => onOpenLecture(l)}>
-            <span className="min-w-0 flex-1 truncate">{l.title}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{l.status === 'new' ? '대기' : '처리 중'}</span>
-          </button>
-          {stopBtn('처리 취소', () => postJson(`/jobs/${l.last_job}/cancel`, {}))}
-        </div>
-      ))}
+      {queue.length + busy.length === 0 && <p className="px-2 text-xs text-muted-foreground">진행 중인 작업이 없습니다.</p>}
+      {/* 처리 대기열: GPU 작업은 하나씩, 위에서부터 */}
+      {queue.map((q) => {
+        const l = lectures.find((x) => x.id === q.lecture_id)
+        const n = q.status === 'queued' ? ++waiting : 0
+        const last = q.status === 'queued' && n === queue.filter((x) => x.status === 'queued').length
+        return (
+          <div key={`q${q.id}`} className="flex items-center">
+            <button className={item} disabled={!l} onClick={() => l && onOpenLecture(l)}>
+              <span className="min-w-0 flex-1 truncate">{q.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {q.status === 'running' ? (
+                  <>
+                    {STAGE[q.stage ?? ''] ?? '처리 중'}
+                    {q.pct != null && q.pct > 0 && q.pct < 100 && <span className="font-mono"> {Math.floor(q.pct)}%</span>}
+                  </>
+                ) : (
+                  <>
+                    대기 <span className="font-mono">{n}</span>
+                  </>
+                )}
+              </span>
+            </button>
+            {q.status === 'queued' && (
+              <>
+                <button className={small} aria-label={`${q.title} 맨 앞으로`} title="맨 앞으로" disabled={n === 1} onClick={() => act('순서를 바꾸', () => postJson(`/jobs/${q.id}/move`, { dir: 0 }))}>
+                  <ArrowUpToLine className="size-3.5" strokeWidth={1.75} />
+                </button>
+                <button className={small} aria-label={`${q.title} 한 칸 앞으로`} title="한 칸 앞으로" disabled={n === 1} onClick={() => act('순서를 바꾸', () => postJson(`/jobs/${q.id}/move`, { dir: -1 }))}>
+                  <ChevronUp className="size-3.5" strokeWidth={1.75} />
+                </button>
+                <button className={small} aria-label={`${q.title} 한 칸 뒤로`} title="한 칸 뒤로" disabled={last} onClick={() => act('순서를 바꾸', () => postJson(`/jobs/${q.id}/move`, { dir: 1 }))}>
+                  <ChevronDown className="size-3.5" strokeWidth={1.75} />
+                </button>
+              </>
+            )}
+            {stopBtn('처리 취소', () => postJson(`/jobs/${q.id}/cancel`, {}))}
+          </div>
+        )
+      })}
       {busy.map((c) => (
         <div key={`c${c.id}`} className="flex items-center">
           <button className={item} onClick={() => onOpenChat(c.id)}>

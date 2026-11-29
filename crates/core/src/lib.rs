@@ -444,6 +444,15 @@ pub struct CanvasItem {
     pub local_path: Option<String>,
 }
 
+/// 대기열 한 줄. status: running | queued
+#[derive(Debug, Serialize)]
+pub struct QueueRow {
+    pub id: i64,
+    pub lecture_id: i64,
+    pub title: String,
+    pub status: String,
+}
+
 /// 끝난 처리 작업 한 줄. status: done | error | cancelled
 #[derive(Debug, Serialize)]
 pub struct JobRow {
@@ -583,7 +592,7 @@ impl Store {
         retry_busy(|| conn.execute_batch(SCHEMA))?;
         // 예전 버전 DB에는 CREATE TABLE IF NOT EXISTS가 새 열을 안 넣어 준다 → 없는 열만 추가
         for (table, col, decl) in
-            [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"),
+            [("lectures", "subject", "TEXT"), ("lectures", "duration_s", "REAL"), ("slides", "text", "TEXT"), ("jobs", "spec", "TEXT"), ("jobs", "prio", "INTEGER"),
              ("lectures", "subject_id", "INTEGER REFERENCES subjects(id)"), ("lectures", "no", "INTEGER"), ("reviews", "prev", "TEXT"), ("cards", "concept", "TEXT"), ("questions", "concept", "TEXT"), ("subjects", "new_per_day", "INTEGER"), ("subjects", "reviews_per_day", "INTEGER"), ("chats", "web", "INTEGER NOT NULL DEFAULT 0"), ("notes", "exam_id", "INTEGER"), ("subjects", "canvas_course", "INTEGER"), ("subjects", "canvas_synced", "TEXT")]
         {
             let has: bool = conn.query_row(
@@ -1292,7 +1301,75 @@ impl Store {
     /// `spec`: 요청 JSON. "다시 시도"가 같은 요청을 다시 큐에 넣을 때 쓴다.
     pub fn add_job(&self, lecture_id: i64, spec: &str) -> rusqlite::Result<i64> {
         self.conn.execute("INSERT INTO jobs (lecture_id, status, spec) VALUES (?1, 'queued', ?2)", params![lecture_id, spec])?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        // 대기열 순서: 처음엔 들어온 순서(id). 순서를 바꾸면 이웃과 prio를 맞바꾼다
+        self.conn.execute("UPDATE jobs SET prio = id WHERE id = ?1", [id])?;
+        Ok(id)
+    }
+
+    /// 대기열 맨 앞 작업 (작업 id, 회차 id, 요청 JSON)
+    pub fn next_queued(&self) -> rusqlite::Result<Option<(i64, i64, String)>> {
+        self.conn
+            .query_row(
+                "SELECT id, lecture_id, spec FROM jobs WHERE status = 'queued' AND spec IS NOT NULL ORDER BY COALESCE(prio, id), id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+    }
+
+    /// 대기 중인 작업을 실행 중으로 차지한다. 그사이 취소됐으면 false (취소와 꺼내기가 겹쳐도 한쪽만 이긴다)
+    pub fn claim_job(&self, id: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE jobs SET status = 'running', updated_at = datetime('now') WHERE id = ?1 AND status = 'queued'", [id])? == 1)
+    }
+
+    /// 실행 중 + 대기 중 작업, 처리될 순서대로
+    pub fn queue(&self) -> rusqlite::Result<Vec<QueueRow>> {
+        self.conn
+            .prepare(
+                "SELECT j.id, j.lecture_id, l.title, j.status FROM jobs j JOIN lectures l ON l.id = j.lecture_id
+                 WHERE j.status IN ('running', 'queued') ORDER BY j.status = 'running' DESC, COALESCE(j.prio, j.id), j.id",
+            )?
+            .query_map([], |r| Ok(QueueRow { id: r.get(0)?, lecture_id: r.get(1)?, title: r.get(2)?, status: r.get(3)? }))?
+            .collect()
+    }
+
+    /// 대기 중 작업 순서 바꾸기: -1 = 한 칸 앞, 1 = 한 칸 뒤, 0 = 맨 앞. 움직였으면 true
+    pub fn move_job(&mut self, id: i64, dir: i32) -> rusqlite::Result<bool> {
+        let tx = self.conn.transaction()?;
+        let q: Vec<(i64, i64)> = tx
+            .prepare("SELECT id, COALESCE(prio, id) FROM jobs WHERE status = 'queued' ORDER BY COALESCE(prio, id), id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(i) = q.iter().position(|(j, _)| *j == id) else { return Ok(false) };
+        let mut ids: Vec<i64> = q.iter().map(|(j, _)| *j).collect();
+        let to = if dir == 0 { 0 } else { i as i64 + dir.signum() as i64 };
+        let moved = to >= 0 && (to as usize) < ids.len() && to as usize != i;
+        if moved {
+            let j = ids.remove(i);
+            ids.insert(to as usize, j);
+            // 대기열을 새 순서대로 다시 매긴다 (첫 prio부터 1씩)
+            let base = q[0].1;
+            for (k, j) in ids.iter().enumerate() {
+                tx.execute("UPDATE jobs SET prio = ?2 WHERE id = ?1", params![j, base + k as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// daemon을 켤 때: 지난번에 실행 중이던 작업은 중단으로 적고, 그 회차는 이전 결과가 있으면 ready로 돌린다. 대기 중 작업은 그대로 이어서 처리
+    pub fn interrupt_running(&self) -> rusqlite::Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE jobs SET status = 'error', error = 'daemon이 처리 도중 종료되어 중단되었습니다.', updated_at = datetime('now') WHERE status = 'running'",
+            [],
+        )?;
+        self.conn.execute(
+            "UPDATE lectures SET status = CASE WHEN EXISTS(SELECT 1 FROM segments s WHERE s.lecture_id = lectures.id) THEN 'ready' ELSE 'error' END
+             WHERE status = 'processing'",
+            [],
+        )?;
+        Ok(n)
     }
 
     /// 끝난 작업 (완료·실패·취소), 최근 먼저. 오른쪽 패널의 "끝남" 목록
@@ -1828,6 +1905,34 @@ mod tests {
         assert_eq!(s.exam_cards(mid).unwrap().len(), 2, "범위를 바꾸면 카드도 바뀐다");
         s.delete_exam(mid).unwrap();
         assert_eq!(s.note(n).unwrap().unwrap().exam_id, None, "시험을 지워도 자료는 남는다");
+    }
+
+    #[test]
+    fn queue_order_claim_and_move() {
+        let mut s = Store::open(Path::new(":memory:")).unwrap();
+        let l = |n: &str| s.upsert_lecture(n, n, n, "video").unwrap();
+        let (la, lb, lc) = (l("a"), l("b"), l("c"));
+        let (a, b, c) = (s.add_job(la, "{}").unwrap(), s.add_job(lb, "{}").unwrap(), s.add_job(lc, "{}").unwrap());
+        let order = |s: &Store| s.queue().unwrap().iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(order(&s), [a, b, c], "들어온 순서");
+        assert!(s.move_job(c, -1).unwrap());
+        assert_eq!(order(&s), [a, c, b], "한 칸 앞");
+        assert!(s.move_job(a, 1).unwrap());
+        assert_eq!(order(&s), [c, a, b], "한 칸 뒤");
+        assert!(s.move_job(b, 0).unwrap());
+        assert_eq!(order(&s), [b, c, a], "맨 앞");
+        assert!(!s.move_job(b, -1).unwrap(), "맨 앞은 더 못 간다");
+        assert!(!s.move_job(a, 1).unwrap(), "맨 뒤는 더 못 간다");
+        assert_eq!(s.next_queued().unwrap().unwrap().0, b);
+        assert!(s.claim_job(b).unwrap());
+        assert!(!s.claim_job(b).unwrap(), "두 번 차지 못 함");
+        s.set_job(c, "cancelled", None).unwrap();
+        assert!(!s.claim_job(c).unwrap(), "취소된 작업은 차지 못 함");
+        assert_eq!(order(&s), [b, a], "실행 중이 맨 앞, 취소는 빠짐");
+        assert_eq!(s.queue().unwrap()[0].status, "running");
+        assert_eq!(s.interrupt_running().unwrap(), 1, "켤 때 실행 중이던 것은 중단");
+        assert_eq!(s.job_row(b).unwrap().unwrap().0, "error");
+        assert_eq!(s.next_queued().unwrap().unwrap().0, a, "대기 중은 이어서");
     }
 
     #[test]
