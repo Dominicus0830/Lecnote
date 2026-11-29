@@ -51,7 +51,8 @@
         "languages": [
           "Korean"
         ],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "./installer.nsh"
       }
     },
     "shortDescription": "강의 녹화를 슬라이드별 노트로 만드는 학습 도구"

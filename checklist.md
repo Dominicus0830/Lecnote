@@ -269,3 +269,4 @@
 - [x] 주차학습 강의노트 가져오기: Canvas 토큰 → 외부 도구 세션 없는 실행(과목 메뉴 단위, 항목 보기로 실행하면 열람·출석 기록에 닿을 수 있어 피함) → LTI 폼 제출 → LearningX xn_api_token → /learningx/api/v1/courses/:id/modules?include_detail=true → commons 문서(content.php의 원본 받기 주소). 파일 목록에 "주차학습 N주차"로, id는 -(항목 id) (테스트, 실제: 미분방정식 3개·객체지향 12개, 25.5MB PDF 받기·38쪽)
 - [x] 스캔·필기 PDF 이미지로 읽기: 쪽당 글자 30자 미만이면 scanned로 표시, MCP view_pages(file_id 또는 material_id, 한 번에 4쪽) → pdfium 컬러 렌더 1100px → ffmpeg JPEG(쪽당 약 140KB, 0.9s). API /subjects/{id}/canvas/files/{file}/page/{n}, /materials/{id}/page/{n} (테스트, 실제 대화: 1장 노트 3쪽 예제 1 정답)
 - [x] 과목 자료(직접 추가): 과목 메뉴 "자료"에서 파일 고르기·끌어다 놓기 → 데이터 폴더 materials/<과목>에 사본(같은 이름은 "(2)"), 목록·삭제(사본만). Claude는 get_materials → read_material(PDF·hwpx·docx·pptx·xlsx·텍스트). 과목을 지우면 사본 폴더도 (테스트, 실제 daemon에서 24쪽 PDF 읽기·삭제 확인, 화면 확인)
+- [x] 설치 파일이 설치·제거 전에 lecnote-daemon·lecnote-mcp를 끈다(NSIS 훅). 앱 창을 닫아도 daemon이 살아 있어 "파일을 열 수 없습니다"가 났음
