@@ -297,3 +297,7 @@
 - 실행 폼·접속 쿠키는 같은 출처(khcanvas)로만 보내고 메모리에서만 쓴다. 항목 보기(items/view) 실행은 열람·출석 기록에 닿을 수 있어 과목 메뉴(course_menu) 실행을 쓴다.
 - 강의 영상도 같은 목록에 movie로 있다(4주1차시 46분 등) → 나중에 회차 처리에 바로 넣을 수 있음.
 - 스캔·필기 PDF: OCR 대신 Claude 비전(MCP 이미지)으로. 판정은 글자 수/쪽 < 30. 이미지 인코더는 새 의존성 없이 ffmpeg(rawvideo rgba → mjpeg). 한 번에 4쪽 제한(쪽당 이미지 토큰이 큼), 안내문에 "범위를 좁힌 뒤"를 넣음. 실측 대화 입력 165k(대부분 캐시), 출력 419.
+
+## 2026-12-01 용량 정리 (사용자 요청)
+- 지움: models(large-v3·turbo·Qwen 2개), bench(home-m6 개발 데이터, 정답 자막 reference_600-1200.txt, 측정 결과), videos(샘플 영상·PDF), E:\ct\lecnote(빌드 캐시·설치 파일), 설치본 모델(%APPDATA%\lecnote\models). E: 여유 32.9 → 64.5GB.
+- 영향: scripts/stt-speed.ps1은 정답 자막·샘플 영상이 없어 그대로는 못 돈다. 개발용 음성 인식 시험은 모델을 다시 받아야 함(ggml-large-v3.bin을 models/에). 다음 빌드는 whisper Vulkan부터 전부 다시(10분 이상). 설치본은 다음 처리 때 앱의 "모델 받기".
